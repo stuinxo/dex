@@ -20,7 +20,7 @@ Layer 0 (Leaf Foundation):    internal/version  internal/fsutil  internal/crypto
 | Layer | Package | Authoritative Responsibility | Permitted Direct `internal/*` Imports |
 |---|---|---|---|
 | 0 | `internal/arch` | Executable DAG, AST ownership, UI parity, installer & line-ceiling guards | `(none in prod)` |
-| 0 | `internal/version` | Build/release version metadata (`0.0.8`) | `(none)` |
+| 0 | `internal/version` | Build/release version metadata (`0.0.9`) | `(none)` |
 | 0 | `internal/fsutil` | `fsync`-safe `WriteFileAtomic`, `WriteJSONAtomic`, `CopyFileAtomic`, `MapRootPrefix` | `(none)` |
 | 0 | `internal/cryptoext` | UUID, X25519/WG/Reality keys, PBKDF2-SHA256 & legacy v2 password auth | `(none)` |
 | 0 | `internal/doh` | RFC 8484 DNS-over-HTTPS HTTP<->UDP relay handler | `(none)` |
