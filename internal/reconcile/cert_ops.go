@@ -92,6 +92,59 @@ type IssueACMEParams struct {
 // ErrCertStateSync identifies a failure to read, update, or apply certificate state.
 var ErrCertStateSync = errors.New("certificate state sync failed")
 
+func loadCertSyncState(store *state.Store) (*state.State, error) {
+	st, err := store.Load()
+	if err != nil {
+		if errors.Is(err, state.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("%w: %w", ErrCertStateSync, err)
+	}
+	return st, nil
+}
+
+func syncCertState(
+	ctx context.Context,
+	store *state.Store,
+	role string,
+	exec SystemExecutor,
+	applyOpts ApplyOptions,
+	opName string,
+	mutate func(*state.Store, *state.State),
+) (bool, error) {
+	var hadCustomExternal bool
+	lerr := store.WithApplyLock(ctx, func(locked *state.Store) error {
+		cur, loadErr := locked.Load()
+		if errors.Is(loadErr, state.ErrNotFound) {
+			return nil
+		}
+		if loadErr != nil {
+			return fmt.Errorf("update state after %s: %w", opName, loadErr)
+		}
+		if locked.HasCustomExternalCert(cur) {
+			hadCustomExternal = true
+			if _, _, rerr := UpdateAndReconcile(ctx, locked, role, exec, applyOpts, func(dst *state.State) error {
+				mutate(locked, dst)
+				return nil
+			}); rerr != nil {
+				return fmt.Errorf("reconcile after cert %s: %w", opName, rerr)
+			}
+			return nil
+		}
+		if _, uerr := locked.Update(role, func(dst *state.State) error {
+			mutate(locked, dst)
+			return nil
+		}); uerr != nil {
+			return fmt.Errorf("update state after %s: %w", opName, uerr)
+		}
+		return nil
+	})
+	if lerr != nil {
+		return false, fmt.Errorf("%w: %w", ErrCertStateSync, lerr)
+	}
+	return hadCustomExternal, nil
+}
+
 // IssueACMEAndSync issues an ACME certificate (Cloudflare DNS-01 or HTTP-01), atomically updates state
 // and reconciles if transitioning away from an external cert path, then reloads active TLS consumers once.
 func IssueACMEAndSync(
@@ -102,12 +155,15 @@ func IssueACMEAndSync(
 	runner cert.ACMERunner,
 	p IssueACMEParams,
 ) (*cert.CertReport, string, error) {
-	st, stErr := store.Load()
+	st, stErr := loadCertSyncState(store)
+	if stErr != nil {
+		return nil, "", stErr
+	}
 	dom := strings.TrimSpace(p.Domain)
 	tok := strings.TrimSpace(p.CFToken)
 	email := strings.TrimSpace(p.CFEmail)
 	autoRenew := true
-	if stErr == nil && st != nil {
+	if st != nil {
 		if dom == "" {
 			dom = firstNonEmptyCertStr(st.Cert.Domain, st.Server.Domain)
 		}
@@ -117,10 +173,8 @@ func IssueACMEAndSync(
 		if email == "" {
 			email = st.Cert.CFEmail
 		}
-		if p.AutoRenew != nil {
-			autoRenew = *p.AutoRenew
-		}
-	} else if p.AutoRenew != nil {
+	}
+	if p.AutoRenew != nil {
 		autoRenew = *p.AutoRenew
 	}
 
@@ -159,24 +213,11 @@ func IssueACMEAndSync(
 		return nil, "", err
 	}
 
-	if stErr == nil && st != nil {
-		if lerr := store.WithApplyLock(ctx, func(locked *state.Store) error {
-			var hadCustomExternal bool
-			if _, uerr := locked.Update(st.Role, func(cur *state.State) error {
-				hadCustomExternal = locked.HasCustomExternalCert(cur)
-				cur.Cert.UseACME(certMode, dom, autoRenew, tok, email)
-				return nil
-			}); uerr != nil {
-				return fmt.Errorf("update state after issue: %w", uerr)
-			}
-			if hadCustomExternal {
-				if _, rerr := Reconcile(ctx, locked, exec, applyOpts); rerr != nil {
-					return fmt.Errorf("reconcile after cert issue: %w", rerr)
-				}
-			}
-			return nil
-		}); lerr != nil {
-			return nil, "", fmt.Errorf("%w: %w", ErrCertStateSync, lerr)
+	if st != nil {
+		if _, err := syncCertState(ctx, store, st.Role, exec, applyOpts, "issue", func(_ *state.Store, cur *state.State) {
+			cur.Cert.UseACME(certMode, dom, autoRenew, tok, email)
+		}); err != nil {
+			return nil, "", err
 		}
 	}
 	runCertReload(ctx, exec, p.IncludeDaemon, p.LogOut, p.ReloadFn)
@@ -196,9 +237,9 @@ func ImportCertAndSync(
 	logOut io.Writer,
 	reloadFn func(context.Context),
 ) (*cert.CertReport, bool, bool, error) {
-	st, stErr := store.Load()
-	if stErr != nil && !errors.Is(stErr, state.ErrNotFound) {
-		return nil, false, false, fmt.Errorf("%w: %w", ErrCertStateSync, stErr)
+	st, stErr := loadCertSyncState(store)
+	if stErr != nil {
+		return nil, false, false, stErr
 	}
 	var checkDomains []string
 	if st != nil {
@@ -213,22 +254,12 @@ func ImportCertAndSync(
 
 	pathsChanged := false
 	if st != nil {
-		if lerr := store.WithApplyLock(ctx, func(locked *state.Store) error {
-			if _, uerr := locked.Update(st.Role, func(cur *state.State) error {
-				pathsChanged = locked.HasCustomExternalCert(cur)
-				cur.Cert.UseImported(locked.DefaultCert(), locked.DefaultKey())
-				return nil
-			}); uerr != nil {
-				return fmt.Errorf("update state after import: %w", uerr)
-			}
-			if pathsChanged {
-				if _, rerr := Reconcile(ctx, locked, exec, applyOpts); rerr != nil {
-					return fmt.Errorf("reconcile after cert import: %w", rerr)
-				}
-			}
-			return nil
-		}); lerr != nil {
-			return nil, false, false, fmt.Errorf("%w: %w", ErrCertStateSync, lerr)
+		var serr error
+		pathsChanged, serr = syncCertState(ctx, store, st.Role, exec, applyOpts, "import", func(locked *state.Store, cur *state.State) {
+			cur.Cert.UseImported(locked.DefaultCert(), locked.DefaultKey())
+		})
+		if serr != nil {
+			return nil, false, false, serr
 		}
 	}
 	if changed || pathsChanged {
@@ -250,8 +281,8 @@ func SelfSignCertAndSync(
 	logOut io.Writer,
 	reloadFn func(context.Context),
 ) (*cert.CertReport, bool, bool, error) {
-	st, stErr := store.Load()
-	if stErr != nil && !errors.Is(stErr, state.ErrNotFound) {
+	st, stErr := loadCertSyncState(store)
+	if stErr != nil {
 		return nil, false, false, stErr
 	}
 	effectiveCN := firstNonEmptyCertStr(cn)
@@ -279,22 +310,12 @@ func SelfSignCertAndSync(
 
 	hadCustomExternal := false
 	if st != nil {
-		if lerr := store.WithApplyLock(ctx, func(locked *state.Store) error {
-			if _, uerr := locked.Update(st.Role, func(cur *state.State) error {
-				hadCustomExternal = locked.HasCustomExternalCert(cur)
-				cur.Cert.UseSelfSigned()
-				return nil
-			}); uerr != nil {
-				return fmt.Errorf("update state after self-sign: %w", uerr)
-			}
-			if hadCustomExternal {
-				if _, rerr := Reconcile(ctx, locked, exec, applyOpts); rerr != nil {
-					return fmt.Errorf("reconcile after self-sign: %w", rerr)
-				}
-			}
-			return nil
-		}); lerr != nil {
-			return nil, false, false, lerr
+		var serr error
+		hadCustomExternal, serr = syncCertState(ctx, store, st.Role, exec, applyOpts, "self-sign", func(_ *state.Store, cur *state.State) {
+			cur.Cert.UseSelfSigned()
+		})
+		if serr != nil {
+			return nil, false, false, serr
 		}
 	}
 	if certChanged || hadCustomExternal {

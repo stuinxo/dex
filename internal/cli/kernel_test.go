@@ -342,4 +342,9 @@ func TestZabblyKeyFingerprintPinning(t *testing.T) {
 	if want := "Signed-By: " + zabblyKeyringSysPath + " " + wantFP + "\n"; !strings.Contains(string(sources), want) {
 		t.Fatalf("APT sources must select the pinned signer, want %q in %s", want, sources)
 	}
+
+	cfg.KeyFingerprint = "not-a-hex-fingerprint\nTrusted: yes"
+	if err := InstallZabblyKernel(context.Background(), exec, cfg, true, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "invalid OpenPGP v4 fingerprint") {
+		t.Fatalf("expected dry-run to reject malformed fingerprint, got %v", err)
+	}
 }

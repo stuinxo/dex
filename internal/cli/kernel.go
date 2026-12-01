@@ -271,7 +271,21 @@ func checkZabblySuiteAvailable(ctx context.Context, client *http.Client, repoBas
 }
 
 func normalizeOpenPGPFingerprint(s string) string {
-	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(s), " ", ""))
+	return strings.ToUpper(strings.Join(strings.Fields(s), ""))
+}
+
+func parseOpenPGPFingerprint(s string) (string, error) {
+	fp := normalizeOpenPGPFingerprint(s)
+	if fp == "" {
+		return "", nil
+	}
+	if len(fp) != 40 {
+		return "", fmt.Errorf("invalid OpenPGP v4 fingerprint %q: expected 40 hex characters", s)
+	}
+	if _, err := hex.DecodeString(fp); err != nil {
+		return "", fmt.Errorf("invalid OpenPGP v4 fingerprint %q: %w", s, err)
+	}
+	return fp, nil
 }
 
 // extractOpenPGPPrimaryFingerprint computes the RFC 4880 §12.2 v4 primary-key
@@ -398,7 +412,11 @@ func fetchZabblyKey(ctx context.Context, client *http.Client, keyURL, expectedFi
 		!strings.Contains(text, "-----END PGP PUBLIC KEY BLOCK-----") {
 		return nil, errors.New("invalid Zabbly GPG key response (missing PGP public key block)")
 	}
-	if want := normalizeOpenPGPFingerprint(expectedFingerprint); want != "" {
+	want, ferr := parseOpenPGPFingerprint(expectedFingerprint)
+	if ferr != nil {
+		return nil, ferr
+	}
+	if want != "" {
 		got, ferr := extractOpenPGPPrimaryFingerprint(text)
 		if ferr != nil {
 			return nil, fmt.Errorf("verify Zabbly GPG key fingerprint: %w", ferr)
@@ -410,10 +428,14 @@ func fetchZabblyKey(ctx context.Context, client *http.Client, keyURL, expectedFi
 	return body, nil
 }
 
-func renderZabblySources(repoBase, codename, arch, fingerprint string) string {
+func renderZabblySources(repoBase, codename, arch, fingerprint string) (string, error) {
+	fp, err := parseOpenPGPFingerprint(fingerprint)
+	if err != nil {
+		return "", err
+	}
 	signedBy := zabblyKeyringSysPath
-	if fingerprint = normalizeOpenPGPFingerprint(fingerprint); fingerprint != "" {
-		signedBy += " " + fingerprint
+	if fp != "" {
+		signedBy += " " + fp
 	}
 	return fmt.Sprintf(`Enabled: yes
 Types: deb
@@ -422,13 +444,17 @@ Suites: %s
 Components: main
 Architectures: %s
 Signed-By: %s
-`, strings.TrimRight(repoBase, "/"), codename, arch, signedBy)
+`, strings.TrimRight(repoBase, "/"), codename, arch, signedBy), nil
 }
 
 // InstallZabblyKernel validates host eligibility and Zabbly repo support, configures
 // DEB822 APT sources + GPG keyring, and installs linux-zabbly without purging stock kernels.
 func InstallZabblyKernel(ctx context.Context, exec reconcile.SystemExecutor, cfg KernelConfig, dryRun bool, stdout io.Writer) error {
 	cfg = cfg.withDefaults()
+	pinnedFP, err := parseOpenPGPFingerprint(cfg.KeyFingerprint)
+	if err != nil {
+		return err
+	}
 	if !cfg.SkipRootCheck && runtime.GOOS == "linux" && os.Geteuid() != 0 {
 		return errors.New("root privileges required to install kernel")
 	}
@@ -442,7 +468,10 @@ func InstallZabblyKernel(ctx context.Context, exec reconcile.SystemExecutor, cfg
 		return err
 	}
 
-	sourcesContent := renderZabblySources(cfg.RepoBaseURL, info.Codename, info.Arch, cfg.KeyFingerprint)
+	sourcesContent, err := renderZabblySources(cfg.RepoBaseURL, info.Codename, info.Arch, pinnedFP)
+	if err != nil {
+		return err
+	}
 	keyDst := fsutil.MapRootPrefix(cfg.RootPrefix, zabblyKeyringSysPath)
 	sourcesDst := fsutil.MapRootPrefix(cfg.RootPrefix, zabblySourcesSysPath)
 
@@ -450,8 +479,8 @@ func InstallZabblyKernel(ctx context.Context, exec reconcile.SystemExecutor, cfg
 		if stdout != nil {
 			fmt.Fprintf(stdout, "[dry-run] Host eligible: %s %s (%s), current kernel %s\n", info.DistroID, info.Codename, info.Arch, info.Release)
 			fmt.Fprintf(stdout, "[dry-run] Would download key: %s -> %s", cfg.KeyURL, keyDst)
-			if fp := normalizeOpenPGPFingerprint(cfg.KeyFingerprint); fp != "" {
-				fmt.Fprintf(stdout, " (fingerprint %s)", fp)
+			if pinnedFP != "" {
+				fmt.Fprintf(stdout, " (fingerprint %s)", pinnedFP)
 			}
 			fmt.Fprintln(stdout)
 			fmt.Fprintf(stdout, "[dry-run] Would write %s:\n%s", sourcesDst, sourcesContent)
@@ -460,7 +489,7 @@ func InstallZabblyKernel(ctx context.Context, exec reconcile.SystemExecutor, cfg
 		return nil
 	}
 
-	keyData, err := fetchZabblyKey(ctx, cfg.Client, cfg.KeyURL, cfg.KeyFingerprint)
+	keyData, err := fetchZabblyKey(ctx, cfg.Client, cfg.KeyURL, pinnedFP)
 	if err != nil {
 		return err
 	}

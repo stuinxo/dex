@@ -21,7 +21,9 @@ func (s *Server) certReloadHook() func(context.Context) {
 
 func writeCertWorkflowError(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
-	if errors.Is(err, reconcile.ErrCertStateSync) {
+	if errors.Is(err, reconcile.ErrManualModificationDetected) {
+		status = http.StatusConflict
+	} else if errors.Is(err, reconcile.ErrCertStateSync) {
 		status = http.StatusInternalServerError
 	}
 	writeJSONError(w, status, err.Error())
@@ -216,6 +218,10 @@ func (s *Server) handleCertSelfSign(w http.ResponseWriter, r *http.Request, _ *s
 	}
 	rep, _, _, err := reconcile.SelfSignCertAndSync(r.Context(), s.Store, s.Exec, s.ApplyOpts, req.CN, force, false, nil, s.certReloadHook())
 	if err != nil {
+		if errors.Is(err, reconcile.ErrManualModificationDetected) {
+			writeJSONError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

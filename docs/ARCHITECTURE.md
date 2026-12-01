@@ -39,13 +39,13 @@ Layer 0 (Leaf Foundation):    internal/version  internal/fsutil  internal/crypto
 
 - **Lock Hierarchy**: `sessMu` (Web) -> `apply.lock` (`Store.WithApplyLock`) -> `state.lock` (`state.Store` internal flock).
 - **Scoped `Store` Rule**: `Store.Save` and `Store.Update` acquire `apply.lock` before `state.lock`. `Store.WithApplyLock` supplies a synchronous scoped `*state.Store` marked `applyLocked=true`; nested `Update`, `Save`, `Reconcile`, and `UpdateRules` calls inside that scope reuse the lock without re-acquiring `apply.lock` and must never retain the scoped pointer asynchronously.
-- **Dual-Restore Rollback**: `UpdateAndReconcile` uses `Store.RollbackTxn` to restore `state.json.bak` **before** `state.json` from `state.json.txn` so fallback reads never resurrect rejected intermediate states. Standalone apply restores the primary snapshot and preserves the previous backup. State revision checks take place under the apply lock before opening a state transaction. Rollback errors are joined with operation errors.
+- **Dual-Restore Rollback**: `UpdateAndReconcile` uses `Store.RollbackTxn` after a state write to restore `state.json.bak` **before** `state.json` from `state.json.txn` so fallback reads never resurrect rejected intermediate states. Pre-write mutator/validation rejections and standalone apply use `Store.RollbackPrimaryTxn` to restore the primary snapshot while preserving the previous backup. State revision checks take place under the apply lock before opening a state transaction. Rollback errors are joined with operation errors.
 
 | Artifact / Runtime State | Authoritative Owner | Key Invariant |
 |---|---|---|
-| `/etc/dex/state.json`, `.bak`, `.txn` | `state.Store` | Atomic `fsutil.WriteJSONAtomic`; `.bak` restored first on rollback |
+| `/etc/dex/state.json`, `.bak`, `.txn` | `state.Store` | Atomic `fsutil.WriteJSONAtomic`; `.bak` restored first after failed state writes and preserved on standalone/pre-write rollback |
 | `/etc/dex/generated/manifest.json` | `reconcile.Manifest` | `fsutil.WriteJSONAtomic` (`fsync` before rename) |
-| `/etc/dex/ssl/dex.{cer,key}` & external paths | `Store.ActiveCertPaths`, `CertConfig.Use*`, `reconcile/cert_ops` | Single atomic cert state update + conditional reconcile inside `WithApplyLock`, single consumer reload |
+| `/etc/dex/ssl/dex.{cer,key}` & external paths | `Store.ActiveCertPaths`, `CertConfig.Use*`, `reconcile/cert_ops` | Single atomic cert state update (`UpdateAndReconcile` on external-cert transition) inside `WithApplyLock`, single consumer reload |
 | `/etc/dex/rules/*` & binaries | `internal/update` | Serialized under `WithApplyLock`; per-file `restoreRulesFiles` joins failures and retains `.rules-bak-*` on error |
 | Active service plan & `nft` tables | `render.ComputeServicePlan` | Single Source of Truth across `render`, `reconcile`, `cli status`, TUI badges, and `/api/v1/status` |
 | Web sessions & passwords | `internal/web/auth.go` | Immutable request snapshots bound to `PasswordHash`; CAS `errCredentialsChanged` on rehash/password change |

@@ -9,7 +9,7 @@
 - **Outcome**: Resolves a real defect where `dex-nft` was omitted from CLI/TUI/Web status on `server`/`landing`/`relay` hosts with `system.firewall.enabled=true` and zero relay forwards.
 
 ## ADR-003 — Unified Apply-Lock Serialization & Dual-Source Rollback
-- **Decision**: Serialize `Store.Save` and `Store.Update` under `Store.WithApplyLock` (`apply.lock -> state.lock`) passing a synchronous `applyLocked` scoped `*Store`. Restore `state.json.bak` **before** `state.json` from `state.json.txn` in `RollbackTxn` after a failed state mutation. Standalone apply restores the primary snapshot and preserves the previous backup. Rejected revision checks leave both state files intact.
+- **Decision**: Serialize `Store.Save` and `Store.Update` under `Store.WithApplyLock` (`apply.lock -> state.lock`) passing a synchronous `applyLocked` scoped `*Store`. Restore `state.json.bak` **before** `state.json` from `state.json.txn` in `RollbackTxn` after a state write fails downstream, and use `RollbackPrimaryTxn` on pre-write mutator/validation failures and standalone apply so the previous backup is preserved. Rejected revision checks leave both state files intact.
 - **Outcome**: Prevents concurrent writes from being lost during transaction rollback and prevents `.bak` fallback from resurrecting rejected intermediate transaction states.
 
 ## ADR-004 — Certificate Path, Mode Transition & Orchestration Ownership

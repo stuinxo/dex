@@ -54,9 +54,10 @@ func UpdateAndReconcile(
 		if err := store.BeginTxn(); err != nil {
 			return fmt.Errorf("begin txn: %w", err)
 		}
+		rollback := store.RollbackPrimaryTxn
 		defer func() {
 			if retErr != nil || opts.DryRun {
-				retErr = rollbackState(store.RollbackTxn, retErr)
+				retErr = rollbackState(rollback, retErr)
 			}
 		}()
 		var err error
@@ -64,6 +65,7 @@ func UpdateAndReconcile(
 		if err != nil {
 			return err
 		}
+		rollback = store.RollbackTxn
 		opts.PreserveTxn = true
 		res, err = reconcileUnlocked(ctx, store, exec, opts)
 		return err

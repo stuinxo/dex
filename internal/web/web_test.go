@@ -116,6 +116,58 @@ func TestCertificateImportReportsStateWriteFailure(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "update state after import") {
 		t.Fatalf("expected state write failure, got %d %s", rec.Code, rec.Body.String())
 	}
+
+	// PutState also reports 500 when apply.lock cannot be opened rather than 422.
+	if err := os.Remove(store.BackupPath()); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(store.ApplyLockPath())
+	if err := os.Mkdir(store.ApplyLockPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	putBody, err := json.Marshal(cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putRec := httptest.NewRecorder()
+	srv.handlePutState(putRec, httptest.NewRequest(http.MethodPut, "/api/v1/state", bytes.NewReader(putBody)), nil)
+	if putRec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on apply lock failure, got %d %s", putRec.Code, putRec.Body.String())
+	}
+
+	// External-cert transition hitting manual modification returns 409 Conflict instead of 500.
+	if err := os.Remove(store.ApplyLockPath()); err != nil {
+		t.Fatal(err)
+	}
+	extCert, extKey := filepath.Join(source, "ext.pem"), filepath.Join(source, "ext-key.pem")
+	if err := cert.ForceSelfSigned(extCert, extKey, "import.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	srvSt := state.NewDefaultState(state.RoleServer)
+	srvSt.Server.Domain = "import.example.test"
+	srvSt.Server.TLSMode = "nginx"
+	srvSt.Server.UUIDs = []string{"11111111-1111-4111-8111-111111111111"}
+	srvSt.Auth.PasswordHash = cur.Auth.PasswordHash
+	srvSt.Cert.UseImported(extCert, extKey)
+	if err := store.Save(srvSt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconcile.Reconcile(context.Background(), store, srv.Exec, srv.ApplyOpts); err != nil {
+		t.Fatal(err)
+	}
+	nginxConf := filepath.Join(srv.ApplyOpts.RootPrefix, "etc", "nginx", "conf.d", "dex-server.conf")
+	if err := os.WriteFile(nginxConf, []byte("# unmanaged edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conflictRec := httptest.NewRecorder()
+	srv.handleCertImport(conflictRec, httptest.NewRequest(http.MethodPost, "/api/v1/cert/import", bytes.NewReader(body)), nil)
+	if conflictRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on unmanaged drift during cert import, got %d %s", conflictRec.Code, conflictRec.Body.String())
+	}
 }
 
 func TestWebSecurityAuthRateLimitCSRFAndRedaction(t *testing.T) {

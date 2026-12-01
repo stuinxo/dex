@@ -196,6 +196,20 @@ func parseIfMatchRevision(raw string) string {
 	return s
 }
 
+func checkStateRevisionConflict(cur *state.State, expectedRev string, force bool) error {
+	if !force && expectedRev != "" && computeStateRevision(cur) != expectedRev {
+		return errStateRevisionConflict
+	}
+	return nil
+}
+
+func writeStateRevisionConflict(w http.ResponseWriter) {
+	writeJSON(w, http.StatusConflict, map[string]any{
+		"error":    errStateRevisionConflict.Error(),
+		"conflict": true,
+	})
+}
+
 func (s *Server) handleGetState(w http.ResponseWriter, r *http.Request, _ *sessionRecord) {
 	st, err := s.Store.Load()
 	if err != nil {
@@ -269,11 +283,8 @@ func (s *Server) handlePutState(w http.ResponseWriter, r *http.Request, _ *sessi
 		opts.Force = true
 	}
 	if r.URL.Query().Get("dry_run") == "1" {
-		if !opts.Force && expectedRev != "" && computeStateRevision(cur) != expectedRev {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"error":    errStateRevisionConflict.Error(),
-				"conflict": true,
-			})
+		if err := checkStateRevisionConflict(cur, expectedRev, opts.Force); err != nil {
+			writeStateRevisionConflict(w)
 			return
 		}
 		res, err := render.RenderAll(preview, opts.RenderOpts)
@@ -286,18 +297,22 @@ func (s *Server) handlePutState(w http.ResponseWriter, r *http.Request, _ *sessi
 	}
 
 	listenChanged := false
+	stateLoadFailed := false
+	applyStarted := false
 	var updated *state.State
 	var applyRes *reconcile.ApplyResult
 	err = s.Store.WithApplyLock(r.Context(), func(locked *state.Store) error {
 		if !opts.Force && expectedRev != "" {
 			current, err := locked.Load()
 			if err != nil && !errors.Is(err, state.ErrNotFound) {
+				stateLoadFailed = true
 				return err
 			}
-			if computeStateRevision(current) != expectedRev {
-				return errStateRevisionConflict
+			if err := checkStateRevisionConflict(current, expectedRev, opts.Force); err != nil {
+				return err
 			}
 		}
+		applyStarted = true
 		var err error
 		updated, applyRes, err = reconcile.UpdateAndReconcile(r.Context(), locked, incoming.Role, s.Exec, opts, func(dst *state.State) error {
 			preserveStateSecrets(&incoming, dst)
@@ -309,10 +324,11 @@ func (s *Server) handlePutState(w http.ResponseWriter, r *http.Request, _ *sessi
 	})
 	if err != nil {
 		if errors.Is(err, errStateRevisionConflict) {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"error":    errStateRevisionConflict.Error(),
-				"conflict": true,
-			})
+			writeStateRevisionConflict(w)
+			return
+		}
+		if stateLoadFailed || !applyStarted {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		s.Hub.Log("ERROR", "apply", err.Error())
