@@ -286,14 +286,26 @@ func (s *Server) handlePutState(w http.ResponseWriter, r *http.Request, _ *sessi
 	}
 
 	listenChanged := false
-	updated, applyRes, err := reconcile.UpdateAndReconcile(r.Context(), s.Store, incoming.Role, s.Exec, opts, func(dst *state.State) error {
-		if !opts.Force && expectedRev != "" && computeStateRevision(dst) != expectedRev {
-			return errStateRevisionConflict
+	var updated *state.State
+	var applyRes *reconcile.ApplyResult
+	err = s.Store.WithApplyLock(r.Context(), func(locked *state.Store) error {
+		if !opts.Force && expectedRev != "" {
+			current, err := locked.Load()
+			if err != nil && !errors.Is(err, state.ErrNotFound) {
+				return err
+			}
+			if computeStateRevision(current) != expectedRev {
+				return errStateRevisionConflict
+			}
 		}
-		preserveStateSecrets(&incoming, dst)
-		listenChanged = strings.TrimSpace(dst.Auth.ListenAddr) != strings.TrimSpace(incoming.Auth.ListenAddr)
-		*dst = incoming
-		return nil
+		var err error
+		updated, applyRes, err = reconcile.UpdateAndReconcile(r.Context(), locked, incoming.Role, s.Exec, opts, func(dst *state.State) error {
+			preserveStateSecrets(&incoming, dst)
+			listenChanged = strings.TrimSpace(dst.Auth.ListenAddr) != strings.TrimSpace(incoming.Auth.ListenAddr)
+			*dst = incoming
+			return nil
+		})
+		return err
 	})
 	if err != nil {
 		if errors.Is(err, errStateRevisionConflict) {

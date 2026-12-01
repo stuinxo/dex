@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -16,6 +17,14 @@ func (s *Server) certReloadHook() func(context.Context) {
 		return s.ReloadCertFn
 	}
 	return func(context.Context) {}
+}
+
+func writeCertWorkflowError(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	if errors.Is(err, reconcile.ErrCertStateSync) {
+		status = http.StatusInternalServerError
+	}
+	writeJSONError(w, status, err.Error())
 }
 
 func (s *Server) handleTestSocks5(w http.ResponseWriter, r *http.Request, _ *sessionRecord) {
@@ -116,7 +125,7 @@ func (s *Server) handleCertIssue(w http.ResponseWriter, r *http.Request, _ *sess
 		ReloadFn:      s.certReloadHook(),
 	})
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeCertWorkflowError(w, err)
 		return
 	}
 	_ = st
@@ -185,7 +194,7 @@ func (s *Server) handleCertImport(w http.ResponseWriter, r *http.Request, _ *ses
 	}
 	rep, changed, pathsChanged, err := reconcile.ImportCertAndSync(r.Context(), s.Store, s.Exec, s.ApplyOpts, srcCert, srcKey, req.AllowSelfSigned, false, nil, s.certReloadHook())
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeCertWorkflowError(w, err)
 		return
 	}
 	s.Hub.Log("INFO", "cert", fmt.Sprintf("imported certificate CN=%s changed=%v", rep.CommonName, changed))

@@ -410,7 +410,11 @@ func fetchZabblyKey(ctx context.Context, client *http.Client, keyURL, expectedFi
 	return body, nil
 }
 
-func renderZabblySources(repoBase, codename, arch string) string {
+func renderZabblySources(repoBase, codename, arch, fingerprint string) string {
+	signedBy := zabblyKeyringSysPath
+	if fingerprint = normalizeOpenPGPFingerprint(fingerprint); fingerprint != "" {
+		signedBy += " " + fingerprint
+	}
 	return fmt.Sprintf(`Enabled: yes
 Types: deb
 URIs: %s
@@ -418,7 +422,7 @@ Suites: %s
 Components: main
 Architectures: %s
 Signed-By: %s
-`, strings.TrimRight(repoBase, "/"), codename, arch, zabblyKeyringSysPath)
+`, strings.TrimRight(repoBase, "/"), codename, arch, signedBy)
 }
 
 // InstallZabblyKernel validates host eligibility and Zabbly repo support, configures
@@ -438,7 +442,7 @@ func InstallZabblyKernel(ctx context.Context, exec reconcile.SystemExecutor, cfg
 		return err
 	}
 
-	sourcesContent := renderZabblySources(cfg.RepoBaseURL, info.Codename, info.Arch)
+	sourcesContent := renderZabblySources(cfg.RepoBaseURL, info.Codename, info.Arch, cfg.KeyFingerprint)
 	keyDst := fsutil.MapRootPrefix(cfg.RootPrefix, zabblyKeyringSysPath)
 	sourcesDst := fsutil.MapRootPrefix(cfg.RootPrefix, zabblySourcesSysPath)
 

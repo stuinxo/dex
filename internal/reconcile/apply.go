@@ -56,7 +56,7 @@ func UpdateAndReconcile(
 		}
 		defer func() {
 			if retErr != nil || opts.DryRun {
-				retErr = rollbackState(store, retErr)
+				retErr = rollbackState(store.RollbackTxn, retErr)
 			}
 		}()
 		var err error
@@ -127,7 +127,7 @@ func reconcileUnlocked(ctx context.Context, store *state.Store, exec SystemExecu
 		}
 		defer func() {
 			if retErr != nil {
-				retErr = rollbackState(store, retErr)
+				retErr = rollbackState(store.RollbackPrimaryTxn, retErr)
 			}
 		}()
 	}
@@ -333,8 +333,8 @@ func detectChangedFiles(rootPrefix string, files []render.RenderedFile, prevMani
 }
 
 // rollbackState preserves the operation error and reports failure to restore state.
-func rollbackState(store *state.Store, operationErr error) error {
-	if _, err := store.RollbackTxn(); err != nil {
+func rollbackState(rollback func() (*state.State, error), operationErr error) error {
+	if _, err := rollback(); err != nil {
 		return errors.Join(operationErr, fmt.Errorf("rollback state: %w", err))
 	}
 	return operationErr

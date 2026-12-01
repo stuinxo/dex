@@ -331,8 +331,15 @@ func TestZabblyKeyFingerprintPinning(t *testing.T) {
 		t.Fatalf("expected sources file not written on fingerprint mismatch, statErr=%v", statErr)
 	}
 
-	cfg.KeyFingerprint = wantFP
+	cfg.KeyFingerprint = strings.ToLower(wantFP)
 	if err := InstallZabblyKernel(context.Background(), exec, cfg, false, &bytes.Buffer{}); err != nil {
 		t.Fatalf("expected matching fingerprint install to succeed, got %v", err)
+	}
+	sources, err := os.ReadFile(fsutil.MapRootPrefix(root, zabblySourcesSysPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Signed-By: " + zabblyKeyringSysPath + " " + wantFP + "\n"; !strings.Contains(string(sources), want) {
+		t.Fatalf("APT sources must select the pinned signer, want %q in %s", want, sources)
 	}
 }

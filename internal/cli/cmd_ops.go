@@ -295,6 +295,7 @@ func cmdDaemon(store *state.Store, exec reconcile.SystemExecutor, args []string,
 		Addr:              addr,
 		Handler:           webSrv,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 

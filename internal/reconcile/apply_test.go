@@ -173,11 +173,28 @@ func TestReconcileLifecycleAndRollback(t *testing.T) {
 	}
 
 	// 2. Manual modification guard rejects overwrite unless Force=true
+	if _, err := store.Update(state.RoleLanding, func(cur *state.State) error {
+		cur.System.Hostname = "new-hostname"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	backupBeforeFailure, err := os.ReadFile(store.BackupPath())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(xrayDisk, append(origXray, []byte("// manual edit\n")...), 0o640); err != nil {
 		t.Fatalf("simulate manual edit: %v", err)
 	}
 	if _, err := Reconcile(context.Background(), store, exec, opts); !errors.Is(err, ErrManualModificationDetected) {
 		t.Fatalf("expected ErrManualModificationDetected, got %v", err)
+	}
+	backupAfterFailure, err := os.ReadFile(store.BackupPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(backupAfterFailure, backupBeforeFailure) {
+		t.Fatal("failed standalone apply overwrote the previous state backup")
 	}
 	optsForce := opts
 	optsForce.Force = true

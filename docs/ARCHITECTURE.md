@@ -39,7 +39,7 @@ Layer 0 (Leaf Foundation):    internal/version  internal/fsutil  internal/crypto
 
 - **Lock Hierarchy**: `sessMu` (Web) -> `apply.lock` (`Store.WithApplyLock`) -> `state.lock` (`state.Store` internal flock).
 - **Scoped `Store` Rule**: `Store.Save` and `Store.Update` acquire `apply.lock` before `state.lock`. `Store.WithApplyLock` supplies a synchronous scoped `*state.Store` marked `applyLocked=true`; nested `Update`, `Save`, `Reconcile`, and `UpdateRules` calls inside that scope reuse the lock without re-acquiring `apply.lock` and must never retain the scoped pointer asynchronously.
-- **Dual-Restore Rollback**: `UpdateAndReconcile` and `reconcileUnlocked` own error-path rollback via `defer rollbackState(store, retErr)`, joining rollback errors with operation errors via `errors.Join`. `Store.RollbackTxn` atomically restores `state.json.bak` **before** `state.json` from `state.json.txn` so fallback reads never resurrect rejected intermediate states.
+- **Dual-Restore Rollback**: `UpdateAndReconcile` uses `Store.RollbackTxn` to restore `state.json.bak` **before** `state.json` from `state.json.txn` so fallback reads never resurrect rejected intermediate states. Standalone apply restores the primary snapshot and preserves the previous backup. State revision checks take place under the apply lock before opening a state transaction. Rollback errors are joined with operation errors.
 
 | Artifact / Runtime State | Authoritative Owner | Key Invariant |
 |---|---|---|

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -191,6 +192,10 @@ func TestPutStateOptimisticConcurrencyIfMatch(t *testing.T) {
 	}
 
 	// 2. PUT with stale If-Match fails with 409 Conflict without overwriting tab-a.
+	backupBeforeConflict, err := os.ReadFile(store.BackupPath())
+	if err != nil {
+		t.Fatal(err)
+	}
 	getResp.State.System.Hostname = "tab-b-stale"
 	b2, _ := json.Marshal(getResp.State)
 	req2 := httptest.NewRequest("PUT", "/api/v1/state", bytes.NewReader(b2))
@@ -202,6 +207,13 @@ func TestPutStateOptimisticConcurrencyIfMatch(t *testing.T) {
 	}
 	if cur, _ := store.Load(); cur.System.Hostname != "tab-a" {
 		t.Fatalf("expected hostname tab-a preserved on conflict, got %q", cur.System.Hostname)
+	}
+	backupAfterConflict, err := os.ReadFile(store.BackupPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(backupAfterConflict, backupBeforeConflict) {
+		t.Fatal("stale request overwrote the previous state backup")
 	}
 
 	// 3. PUT with force=1 bypasses stale If-Match.

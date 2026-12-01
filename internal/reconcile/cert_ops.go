@@ -89,6 +89,9 @@ type IssueACMEParams struct {
 	ReloadFn      func(context.Context) // optional override invoked once instead of default ReloadCertConsumers
 }
 
+// ErrCertStateSync identifies a failure to read, update, or apply certificate state.
+var ErrCertStateSync = errors.New("certificate state sync failed")
+
 // IssueACMEAndSync issues an ACME certificate (Cloudflare DNS-01 or HTTP-01), atomically updates state
 // and reconciles if transitioning away from an external cert path, then reloads active TLS consumers once.
 func IssueACMEAndSync(
@@ -173,7 +176,7 @@ func IssueACMEAndSync(
 			}
 			return nil
 		}); lerr != nil {
-			return nil, "", lerr
+			return nil, "", fmt.Errorf("%w: %w", ErrCertStateSync, lerr)
 		}
 	}
 	runCertReload(ctx, exec, p.IncludeDaemon, p.LogOut, p.ReloadFn)
@@ -195,7 +198,7 @@ func ImportCertAndSync(
 ) (*cert.CertReport, bool, bool, error) {
 	st, stErr := store.Load()
 	if stErr != nil && !errors.Is(stErr, state.ErrNotFound) {
-		return nil, false, false, stErr
+		return nil, false, false, fmt.Errorf("%w: %w", ErrCertStateSync, stErr)
 	}
 	var checkDomains []string
 	if st != nil {
@@ -225,7 +228,7 @@ func ImportCertAndSync(
 			}
 			return nil
 		}); lerr != nil {
-			return nil, false, false, lerr
+			return nil, false, false, fmt.Errorf("%w: %w", ErrCertStateSync, lerr)
 		}
 	}
 	if changed || pathsChanged {

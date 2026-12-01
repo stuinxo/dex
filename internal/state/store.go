@@ -271,10 +271,23 @@ func (s *Store) CommitTxn() error {
 // RollbackTxn restores both state.json.bak and state.json from state.json.txn if it exists,
 // or removes state.json/state.json.bak if state.json.txn.empty was recorded.
 func (s *Store) RollbackTxn() (*State, error) {
+	return s.rollbackTxn(true)
+}
+
+// RollbackPrimaryTxn restores the primary snapshot without replacing the previous backup.
+func (s *Store) RollbackPrimaryTxn() (*State, error) {
+	return s.rollbackTxn(false)
+}
+
+func (s *Store) rollbackTxn(restoreBackup bool) (*State, error) {
 	var restored *State
 	err := s.withLock(true, func() error {
 		if _, statErr := os.Stat(s.EmptyTxnPath()); statErr == nil {
-			for _, p := range []string{s.StatePath(), s.BackupPath(), s.EmptyTxnPath(), s.TxnPath()} {
+			paths := []string{s.StatePath()}
+			if restoreBackup {
+				paths = append(paths, s.BackupPath())
+			}
+			for _, p := range append(paths, s.EmptyTxnPath(), s.TxnPath()) {
 				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 					return err
 				}
@@ -292,8 +305,10 @@ func (s *Store) RollbackTxn() (*State, error) {
 		}
 		// Restore backup first so a crash or primary-corrupt fallback cannot resurrect
 		// a rejected intermediate state recorded during the failed transaction.
-		if err := fsutil.WriteJSONAtomic(s.BackupPath(), txn, 0o600); err != nil {
-			return fmt.Errorf("restore backup: %w", err)
+		if restoreBackup {
+			if err := fsutil.WriteJSONAtomic(s.BackupPath(), txn, 0o600); err != nil {
+				return fmt.Errorf("restore backup: %w", err)
+			}
 		}
 		if err := fsutil.WriteJSONAtomic(s.StatePath(), txn, 0o600); err != nil {
 			return err

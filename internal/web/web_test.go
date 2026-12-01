@@ -87,6 +87,37 @@ func setupTestWeb(t *testing.T, useLegacyHash bool) (*Server, *state.Store, stri
 	return srv, store, root
 }
 
+func TestCertificateImportReportsStateWriteFailure(t *testing.T) {
+	srv, store, _ := setupTestWeb(t, false)
+	source := t.TempDir()
+	certPath, keyPath := filepath.Join(source, "cert.pem"), filepath.Join(source, "key.pem")
+	if err := cert.ForceSelfSigned(certPath, keyPath, "import.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{
+		"cert_pem": string(certPEM), "key_pem": string(keyPEM), "allow_self_signed": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(store.BackupPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.handleCertImport(rec, httptest.NewRequest(http.MethodPost, "/api/v1/cert/import", bytes.NewReader(body)), nil)
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "update state after import") {
+		t.Fatalf("expected state write failure, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestWebSecurityAuthRateLimitCSRFAndRedaction(t *testing.T) {
 	srv, store, _ := setupTestWeb(t, true)
 	ts := httptest.NewServer(srv)
