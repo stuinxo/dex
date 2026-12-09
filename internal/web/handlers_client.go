@@ -64,14 +64,14 @@ func (s *Server) probeDoHURL(ctx context.Context, raw string) DoHProbeResult {
 		probeURL := norm + sep + "dns=AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB"
 		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 		if rerr != nil {
-			return DoHProbeResult{URL: raw, Error: rerr.Error(), LatencyMS: time.Since(start).Milliseconds()}
+			return DoHProbeResult{URL: raw, Error: daemon.FormatProbeError(rerr), LatencyMS: time.Since(start).Milliseconds()}
 		}
 		req.Header.Set("Accept", "application/dns-message")
-		c := &http.Client{Timeout: 5 * time.Second}
+		c := daemon.NewDirectHTTPClient(5 * time.Second)
 		resp, derr := c.Do(req)
 		lat := time.Since(start).Milliseconds()
 		if derr != nil {
-			return DoHProbeResult{URL: raw, LatencyMS: lat, Error: derr.Error()}
+			return DoHProbeResult{URL: raw, LatencyMS: lat, Error: daemon.FormatProbeError(derr)}
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
@@ -91,12 +91,13 @@ func (s *Server) probeDoHURL(ctx context.Context, raw string) DoHProbeResult {
 				port = "443"
 			}
 		}
-		dialer := &net.Dialer{Timeout: 5 * time.Second}
+		dialer := daemon.NewDirectDialer()
+		dialer.Timeout = 5 * time.Second
 		if u.Scheme == "tls" {
 			conn, derr := tls.DialWithDialer(dialer, "tcp", net.JoinHostPort(host, port), &tls.Config{ServerName: host})
 			lat := time.Since(start).Milliseconds()
 			if derr != nil {
-				return DoHProbeResult{URL: raw, LatencyMS: lat, Error: derr.Error()}
+				return DoHProbeResult{URL: raw, LatencyMS: lat, Error: daemon.FormatProbeError(derr)}
 			}
 			_ = conn.Close()
 			return DoHProbeResult{URL: raw, OK: true, LatencyMS: lat}
@@ -108,7 +109,7 @@ func (s *Server) probeDoHURL(ctx context.Context, raw string) DoHProbeResult {
 		conn, derr := dialer.DialContext(ctx, netProto, net.JoinHostPort(host, port))
 		lat := time.Since(start).Milliseconds()
 		if derr != nil {
-			return DoHProbeResult{URL: raw, LatencyMS: lat, Error: derr.Error()}
+			return DoHProbeResult{URL: raw, LatencyMS: lat, Error: daemon.FormatProbeError(derr)}
 		}
 		_ = conn.Close()
 		return DoHProbeResult{URL: raw, OK: true, LatencyMS: lat}
@@ -142,16 +143,14 @@ func (s *Server) handleProbeNodes(w http.ResponseWriter, r *http.Request, _ *ses
 		targets = append(targets, st.Client.Nodes...)
 	}
 
-	results := make([]daemon.ProbeNodeResult, len(targets))
-	var wg sync.WaitGroup
-	for i, n := range targets {
-		wg.Add(1)
-		go func(idx int, node state.OutboundNode) {
-			defer wg.Done()
-			results[idx] = s.ProbeNodeFn(r.Context(), node)
-		}(i, n)
-	}
+	var results []daemon.ProbeNodeResult
 	var dohResults []DoHProbeResult
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		results = daemon.ProbeNodesConcurrent(r.Context(), targets, 6, s.ProbeNodeFn)
+	}()
 	if req.IncludeDoH && len(st.Client.DNS.DoHServers) > 0 {
 		dohResults = make([]DoHProbeResult, len(st.Client.DNS.DoHServers))
 		for i, u := range st.Client.DNS.DoHServers {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -51,9 +52,18 @@ var (
 	}
 )
 
-func newDirectHTTPClient() *http.Client {
+// NewDirectDialer returns a net.Dialer configured with SO_MARK=0xff on Linux to bypass local TPROXY.
+func NewDirectDialer() *net.Dialer {
+	return newDirectDialer()
+}
+
+// NewDirectHTTPClient returns a fresh, non-keepalive HTTP client using NewDirectDialer.
+func NewDirectHTTPClient(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
 	return &http.Client{
-		Timeout: 10 * time.Second,
+		Timeout: timeout,
 		Transport: &http.Transport{
 			DialContext:       newDirectDialer().DialContext,
 			ForceAttemptHTTP2: true,
@@ -62,46 +72,151 @@ func newDirectHTTPClient() *http.Client {
 	}
 }
 
+func newDirectHTTPClient() *http.Client {
+	return NewDirectHTTPClient(10 * time.Second)
+}
+
 // ConnectivityCheck reports HTTP reachability and latency for a target probe path.
 type ConnectivityCheck struct {
 	OK         bool   `json:"ok"`
+	Target     string `json:"target,omitempty"`
 	StatusCode int    `json:"status_code,omitempty"`
 	LatencyMS  int64  `json:"latency_ms"`
 	Error      string `json:"error,omitempty"`
 }
 
-func probeHTTPTargets(ctx context.Context, client *http.Client, urls []string) ConnectivityCheck {
+func extractHost(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return rawURL
+	}
+	return u.Hostname()
+}
+
+func joinTargets(hosts []string) string {
+	out := ""
+	for _, h := range hosts {
+		if h == "" {
+			continue
+		}
+		if out != "" {
+			out += ", "
+		}
+		out += h
+	}
+	return out
+}
+
+func probeSingleHTTPTarget(ctx context.Context, client *http.Client, rawURL string, allow3xx bool) ConnectivityCheck {
+	host := extractHost(rawURL)
+	start := time.Now()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return ConnectivityCheck{Target: host, Error: FormatProbeError(err), LatencyMS: time.Since(start).Milliseconds()}
+	}
+	resp, err := client.Do(req)
+	lat := time.Since(start).Milliseconds()
+	if err != nil {
+		return ConnectivityCheck{Target: host, Error: FormatProbeError(err), LatencyMS: lat}
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	ok := resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent ||
+		(allow3xx && resp.StatusCode >= 300 && resp.StatusCode < 400)
+	if ok {
+		return ConnectivityCheck{OK: true, Target: host, StatusCode: resp.StatusCode, LatencyMS: lat}
+	}
+	return ConnectivityCheck{Target: host, StatusCode: resp.StatusCode, LatencyMS: lat, Error: fmt.Sprintf("HTTP %d", resp.StatusCode)}
+}
+
+func probeHTTPTargets(ctx context.Context, client *http.Client, urls []string, allow3xx bool) ConnectivityCheck {
 	var last ConnectivityCheck
 	for _, u := range urls {
-		start := time.Now()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if err != nil {
-			last = ConnectivityCheck{Error: err.Error(), LatencyMS: time.Since(start).Milliseconds()}
-			continue
+		res := probeSingleHTTPTarget(ctx, client, u, allow3xx)
+		if res.OK {
+			return res
 		}
-		resp, err := client.Do(req)
-		lat := time.Since(start).Milliseconds()
-		if err != nil {
-			last = ConnectivityCheck{Error: err.Error(), LatencyMS: lat}
-			continue
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-		if resp.StatusCode >= 200 && resp.StatusCode < 500 {
-			return ConnectivityCheck{OK: true, StatusCode: resp.StatusCode, LatencyMS: lat}
-		}
-		last = ConnectivityCheck{StatusCode: resp.StatusCode, LatencyMS: lat, Error: fmt.Sprintf("HTTP %d", resp.StatusCode)}
+		last = res
 	}
 	return last
 }
 
-// ProbeConnectivity tests domestic direct (SO_MARK=0xff) and global outbound proxy connectivity.
+func probeAllHTTPTargets(ctx context.Context, client *http.Client, urls []string, allow3xx bool) ConnectivityCheck {
+	if len(urls) == 0 {
+		return ConnectivityCheck{Error: "no targets"}
+	}
+	results := make([]ConnectivityCheck, len(urls))
+	var wg sync.WaitGroup
+	wg.Add(len(urls))
+	for i, u := range urls {
+		go func(idx int, targetURL string) {
+			defer wg.Done()
+			results[idx] = probeSingleHTTPTarget(ctx, client, targetURL, allow3xx)
+		}(i, u)
+	}
+	wg.Wait()
+
+	hosts := make([]string, 0, len(results))
+	var maxLat int64
+	for _, r := range results {
+		hosts = append(hosts, r.Target)
+		if r.LatencyMS > maxLat {
+			maxLat = r.LatencyMS
+		}
+	}
+	for _, r := range results {
+		if !r.OK {
+			errMsg := r.Error
+			if r.Target != "" {
+				errMsg = r.Target + ": " + r.Error
+			}
+			return ConnectivityCheck{
+				OK:         false,
+				Target:     r.Target,
+				StatusCode: r.StatusCode,
+				LatencyMS:  r.LatencyMS,
+				Error:      errMsg,
+			}
+		}
+	}
+	return ConnectivityCheck{
+		OK:         true,
+		Target:     joinTargets(hosts),
+		StatusCode: results[0].StatusCode,
+		LatencyMS:  maxLat,
+	}
+}
+
+// ProbeConnectivity tests domestic direct (SO_MARK=0xff) and global outbound proxy connectivity
+// in parallel using domain-based targets and fresh non-pooled connections.
 func ProbeConnectivity(ctx context.Context) (cn ConnectivityCheck, global ConnectivityCheck) {
-	cDirect := newDirectHTTPClient()
+	return ProbeConnectivityWithClients(ctx, newDirectHTTPClient(), &http.Client{
+		Timeout: 6 * time.Second,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			ForceAttemptHTTP2: true,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, []string{"https://www.baidu.com", "http://connect.rom.miui.com/generate_204"}, []string{"https://www.google.com/generate_204"})
+}
+
+// ProbeConnectivityWithClients runs domestic and global domain-based connectivity checks in parallel.
+func ProbeConnectivityWithClients(ctx context.Context, cDirect, cGlobal *http.Client, cnURLs, globalURLs []string) (cn ConnectivityCheck, global ConnectivityCheck) {
 	cDirect.Timeout = 6 * time.Second
-	cGlobal := &http.Client{Timeout: 6 * time.Second}
-	cn = probeHTTPTargets(ctx, cDirect, []string{"https://www.baidu.com", "http://connect.rom.miui.com/generate_204"})
-	global = probeHTTPTargets(ctx, cGlobal, []string{"https://www.google.com/generate_204", "https://cp.cloudflare.com/generate_204"})
+	cGlobal.Timeout = 6 * time.Second
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		cn = probeHTTPTargets(ctx, cDirect, cnURLs, true)
+	}()
+	go func() {
+		defer wg.Done()
+		global = probeAllHTTPTargets(ctx, cGlobal, globalURLs, false)
+	}()
+	wg.Wait()
 	return cn, global
 }
 

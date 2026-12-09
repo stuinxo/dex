@@ -9,6 +9,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -17,6 +19,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -639,5 +642,209 @@ func TestHardeningFailoverAutoRealityIPv6ProbeAndDDNSDomainSwitch(t *testing.T) 
 	if !hasNormZone || hasRawZone || !hasNormRec || hasRawRec || zoneLookups != prevZoneLookups+1 {
 		t.Fatalf("expected normalized cache keys only: normZone=%v rawZone=%v normRec=%v rawRec=%v lookups=%d->%d",
 			hasNormZone, hasRawZone, hasNormRec, hasRawRec, prevZoneLookups, zoneLookups)
+	}
+}
+
+func TestProbeNodeHealthRetryOnEOFAndConcurrency(t *testing.T) {
+	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "relay-sni.example.com"},
+		DNSNames:     []string{"relay-sni.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	tlsCfg := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}}
+
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawLn.Close()
+
+	var conns atomic.Int32
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		}),
+	}
+	go func() {
+		for {
+			c, aerr := rawLn.Accept()
+			if aerr != nil {
+				return
+			}
+			n := conns.Add(1)
+			if n == 1 {
+				// Simulate transient EOF on first TLS handshake attempt.
+				_ = c.Close()
+				continue
+			}
+			go func(conn net.Conn) {
+				tc := tls.Server(conn, tlsCfg)
+				if herr := tc.Handshake(); herr != nil {
+					_ = tc.Close()
+					return
+				}
+				l := newSingleConnListener(tc)
+				defer l.Close()
+				_ = srv.Serve(l)
+			}(c)
+		}
+	}()
+
+	_, portStr, _ := net.SplitHostPort(rawLn.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	res := ProbeNodeHealth(context.Background(), state.OutboundNode{
+		ID:       "eof-retry",
+		Protocol: "vless-xhttp",
+		Address:  "127.0.0.1",
+		Port:     port,
+		TLSSNI:   "relay-sni.example.com",
+		UUID:     "11111111-1111-4111-8111-111111111111",
+	}, 3*time.Second, true)
+	if !res.Healthy || res.StatusCode != 404 || conns.Load() < 2 {
+		t.Fatalf("expected ProbeNodeHealth to recover after transient EOF, got res=%+v conns=%d", res, conns.Load())
+	}
+
+	var nodes []state.OutboundNode
+	for i := 0; i < 12; i++ {
+		nodes = append(nodes, state.OutboundNode{ID: "n-" + strconv.Itoa(i)})
+	}
+	var cur, peak atomic.Int32
+	out := ProbeNodesConcurrent(context.Background(), nodes, 3, func(_ context.Context, n state.OutboundNode) ProbeNodeResult {
+		now := cur.Add(1)
+		for {
+			p := peak.Load()
+			if now <= p || peak.CompareAndSwap(p, now) {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+		cur.Add(-1)
+		return ProbeNodeResult{NodeID: n.ID, Healthy: true}
+	})
+	if len(out) != 12 || peak.Load() > 3 {
+		t.Fatalf("expected 12 ordered results with peak<=3, got len=%d peak=%d", len(out), peak.Load())
+	}
+	for i, r := range out {
+		if r.NodeID != "n-"+strconv.Itoa(i) {
+			t.Fatalf("order mismatch at %d: %+v", i, r)
+		}
+	}
+}
+
+type singleConnListener struct {
+	conn net.Conn
+	used atomic.Bool
+	done chan struct{}
+	once sync.Once
+}
+
+func newSingleConnListener(c net.Conn) *singleConnListener {
+	return &singleConnListener{conn: c, done: make(chan struct{})}
+}
+
+func (l *singleConnListener) Accept() (net.Conn, error) {
+	if l.used.CompareAndSwap(false, true) {
+		return l.conn, nil
+	}
+	<-l.done
+	return nil, net.ErrClosed
+}
+func (l *singleConnListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return l.conn.Close()
+}
+func (l *singleConnListener) Addr() net.Addr { return l.conn.LocalAddr() }
+
+func TestConnectivityAndEgressStrictChecks(t *testing.T) {
+	ok204 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ok204.Close()
+	ok200 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ok200.Close()
+	err403 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer err403.Close()
+	err404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer err404.Close()
+
+	cn, gl := ProbeConnectivityWithClients(context.Background(), ok204.Client(), err403.Client(), []string{ok204.URL}, []string{err403.URL, err404.URL})
+	if !cn.OK || cn.Target == "" || gl.OK || gl.Target == "" || gl.Error == "" {
+		t.Fatalf("expected cn=OK and global=FAIL with targets, got cn=%+v gl=%+v", cn, gl)
+	}
+
+	// Partial pass must be rejected: both global targets must succeed.
+	_, glPartial := ProbeConnectivityWithClients(context.Background(), ok204.Client(), ok204.Client(), []string{ok204.URL}, []string{ok204.URL, err403.URL})
+	if glPartial.OK || glPartial.Target == "" || glPartial.Error == "" {
+		t.Fatalf("expected partial global probe to fail with failing target/error, got %+v", glPartial)
+	}
+
+	// All global targets succeeding must return OK with joined targets.
+	_, glAll := ProbeConnectivityWithClients(context.Background(), ok204.Client(), ok204.Client(), []string{ok204.URL}, []string{ok204.URL, ok200.URL})
+	if !glAll.OK || glAll.Target == "" {
+		t.Fatalf("expected all-pass global probe to succeed with target, got %+v", glAll)
+	}
+
+	if DefaultEgressProbeWithClient(context.Background(), err403.Client(), []string{err403.URL, err404.URL}) {
+		t.Fatalf("expected DefaultEgressProbeWithClient to reject 403/404")
+	}
+	if !DefaultEgressProbeWithClient(context.Background(), ok204.Client(), []string{err403.URL, ok204.URL}) {
+		t.Fatalf("expected DefaultEgressProbeWithClient to succeed when a domain target returns 204")
+	}
+}
+
+func TestFormatProbeError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "url deadline exceeded",
+			err:  &url.Error{Op: "Get", URL: "https://tr.vin.dpdns.org:443/f65ab5d5", Err: context.DeadlineExceeded},
+			want: "超时",
+		},
+		{
+			name: "eof",
+			err:  io.EOF,
+			want: "连接断开",
+		},
+		{
+			name: "connection refused",
+			err:  errors.New("dial tcp 1.2.3.4:443: connect: connection refused"),
+			want: "连接被拒",
+		},
+		{
+			name: "connection reset",
+			err:  errors.New("read tcp: connection reset by peer"),
+			want: "连接重置",
+		},
+		{
+			name: "dns lookup failure",
+			err:  errors.New("dial tcp: lookup bad.invalid: no such host"),
+			want: "DNS 失败",
+		},
+		{
+			name: "tls error",
+			err:  errors.New("tls: handshake failure"),
+			want: "TLS 错误",
+		},
+	}
+	for _, tc := range cases {
+		if got := FormatProbeError(tc.err); got != tc.want {
+			t.Fatalf("%s: FormatProbeError(%v) = %q, want %q", tc.name, tc.err, got, tc.want)
+		}
 	}
 }

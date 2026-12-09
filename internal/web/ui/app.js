@@ -206,12 +206,57 @@
     panels.forEach(function (p) {
       p.classList.toggle("active", p.id === "tab-" + tabName);
     });
-    if (tabName === "dns") {
-      loadRulesStatus();
-    }
     if (window.innerWidth < 768) {
-      $("app-view").classList.remove("sidebar-toggled");
+      $("app-view").classList.remove("sidebar-expanded");
     }
+  }
+
+  function syncCertModeFields() {
+    var certMode = $("cert-mode");
+    if (certMode && $("cert-cf-fields") && $("cert-http-fields")) {
+      var isHTTP = certMode.value === "http";
+      $("cert-cf-fields").classList.toggle("hidden", isHTTP);
+      $("cert-http-fields").classList.toggle("hidden", !isHTTP);
+    }
+  }
+
+  function applyTogglePair(offID, onID, isOn) {
+    var offBtn = $(offID);
+    var onBtn = $(onID);
+    if (!offBtn || !onBtn) { return; }
+    offBtn.className = isOn ? "btn btn-sm btn-outline-secondary" : "btn btn-sm btn-secondary";
+    onBtn.className = isOn ? "btn btn-sm btn-success" : "btn btn-sm btn-outline-secondary";
+  }
+
+  function syncRoutingInlineBars() {
+    if (!currentState || !currentState.client) { return; }
+    var r = currentState.client.routing || {};
+    var divOn = !!(r.divert && r.divert.enabled);
+    var cuOn = !!(r.custom && r.custom.enabled);
+
+    $("divert-node").classList.toggle("hidden", !divOn);
+    $("btn-open-nodedt").classList.toggle("hidden", !divOn);
+    var bDT = $("btn-toggle-nodedt");
+    bDT.textContent = divOn ? "ON" : "OFF";
+    bDT.className = divOn ? "btn btn-success" : "btn btn-secondary";
+
+    $("custom-node").classList.toggle("hidden", !cuOn);
+    $("btn-open-nodecu").classList.toggle("hidden", !cuOn);
+    var bCU = $("btn-toggle-nodecu");
+    bCU.textContent = cuOn ? "ON" : "OFF";
+    bCU.className = cuOn ? "btn btn-success" : "btn btn-secondary";
+  }
+
+  function syncToggleButtonPairs() {
+    if (!currentState || !currentState.client) { return; }
+    var c = currentState.client;
+    applyTogglePair("btn-doh-srv-off", "btn-doh-srv-on", !!(c.dns && c.dns.enable_doh_server));
+    applyTogglePair("btn-fwd0-off", "btn-fwd0-on", !!(c.fwd0 && c.fwd0.enabled));
+    applyTogglePair("btn-fwd1-off", "btn-fwd1-on", !!(c.fwd1 && c.fwd1.enabled));
+    applyTogglePair("btn-c-rs-off", "btn-c-rs-on", !!(currentState.rproxys && currentState.rproxys.enabled));
+    applyTogglePair("btn-rc-off", "btn-rc-on", !!(c.rproxyc && c.rproxyc.enabled));
+    applyTogglePair("btn-ddns-off", "btn-ddns-on", !!(c.ddns && c.ddns.enabled));
+    applyTogglePair("btn-wg-off", "btn-wg-on", !!(c.wireguard && c.wireguard.enabled));
   }
 
   function applyRoleVisibility(role) {
@@ -235,11 +280,13 @@
     var isClient = r === "client";
     var isSrvOrLanding = r === "server" || r === "landing";
     $("overview-client-nodes").classList.toggle("hidden", !isClient);
+    $("overview-client-dns").classList.toggle("hidden", !isClient);
     $("overview-server-share").classList.toggle("hidden", !isSrvOrLanding);
 
-    var migKind = $("mig-kind");
-    if (migKind && !isClient && migKind.value === "v2_client") {
-      migKind.value = "v2_server";
+    var certCard = $("card-cert");
+    var certTarget = isClient ? $("forward-cert-slot") : $("system-cert-slot");
+    if (certCard && certTarget && certCard.parentElement !== certTarget) {
+      certTarget.appendChild(certCard);
     }
   }
 
@@ -283,24 +330,27 @@
     container.appendChild(row);
   }
 
+  function formatVersionShort(v) {
+    var s = String(v || "").trim();
+    if (!s) { return "-"; }
+    var m = s.match(/v?(\d+\.\d+\.\d+)/);
+    if (m) { return "v" + m[1]; }
+    return s.split(/\s+/)[0];
+  }
+
   function renderStatus() {
     if (!statusInfo) { return; }
     var alias = statusInfo.device_alias || statusInfo.hostname || "";
-    document.title = alias ? (alias + " · 寒月 DEX") : "寒月 · DEX";
+    document.title = alias ? (alias + " · DEX") : "DEX";
 
-    var hostLabel = $("nav-host-label");
-    if (alias) {
-      hostLabel.textContent = alias;
-      hostLabel.classList.remove("hidden");
-    } else {
-      hostLabel.textContent = "";
-      hostLabel.classList.add("hidden");
-    }
+    var markBtn = $("btn-mark-host");
+    markBtn.textContent = alias || "备注本机";
 
     $("role-badge").textContent = statusInfo.role || "client";
     $("arch-badge").textContent = formatArchShort(statusInfo.arch);
-    $("kpi-version").textContent = statusInfo.version ? ("DEX " + statusInfo.version) : "DEX";
-    $("kpi-role-arch").textContent = (statusInfo.role || "client") + " · " + formatArchShort(statusInfo.arch).toLowerCase();
+    var verEl = $("kpi-version");
+    verEl.textContent = formatVersionShort(statusInfo.version);
+    verEl.title = statusInfo.version || "";
     $("kpi-uptime").textContent = formatDuration(statusInfo.uptime_sec);
     $("kpi-kernel").textContent = statusInfo.kernel ? ("Linux " + statusInfo.kernel.split("-")[0]) : "-";
 
@@ -392,8 +442,9 @@
     }
 
     nodes.forEach(function (n, idx) {
-      var tr = make("tr");
-      tr.appendChild(make("td", "", String(idx + 1)));
+      var isActive = n.id === activeID;
+      var tr = make("tr", isActive ? "is-active" : "");
+      tr.appendChild(make("td", "text-muted", String(idx + 1)));
       tr.appendChild(make("td", "mono", n.address + ":" + n.port));
       tr.appendChild(make("td", "text-left", n.name || n.id));
       tr.appendChild(make("td", "", n.protocol || ""));
@@ -410,7 +461,6 @@
       tr.appendChild(tdLat);
 
       var tdAct = make("td");
-      var isActive = n.id === activeID;
       var bSwitch = make("button", isActive ? "btn btn-success btn-sm" : "btn btn-outline-secondary btn-sm", isActive ? "当前" : "切换");
       bSwitch.type = "button";
       bSwitch.addEventListener("click", async function () {
@@ -479,7 +529,6 @@
 
     // NodeDT
     var div = c.routing.divert || {};
-    $("divert-enabled").checked = !!div.enabled;
     renderNodeSelectOptions($("divert-node"), nodes, div.node_id || "", "(同主节点)");
     $("divert-chn-lan").value = (div.chn_proxy_lan_ips || []).join("\n");
     $("divert-global-lan").value = (div.global_proxy_lan_ips || []).join("\n");
@@ -506,7 +555,6 @@
 
     // NodeCU
     var cu = c.routing.custom || {};
-    $("custom-enabled").checked = !!cu.enabled;
     renderNodeSelectOptions($("custom-node"), nodes, cu.node_id || "", "(同主节点)");
     $("custom-domains").value = (cu.domains || []).join("\n");
     $("custom-ips").value = (cu.ips || []).join("\n");
@@ -517,10 +565,8 @@
     $("dns-block53").checked = !!dns.block_external_53;
     $("dns-ipv6").checked = !!(currentState.system && currentState.system.enable_ipv6);
     $("dns-auto-rules").checked = !!(currentState.system && currentState.system.auto_update_rules);
-    $("dns-enable-doh-server").checked = !!dns.enable_doh_server;
     $("dns-doh-server-path").value = dns.doh_server_path || "";
     $("dns-doh-server-url").value = (statusInfo && statusInfo.doh_url) || "";
-    $("dns-doh-server-box").classList.toggle("hidden", !dns.enable_doh_server);
     $("dns-china").value = (dns.china_servers || []).join("\n");
     $("dns-doh").value = (dns.doh_servers || []).join("\n");
     var hostsLines = [];
@@ -535,14 +581,12 @@
 
     // FWD0 / FWD1
     var f0 = c.fwd0 || {};
-    $("fwd0-enabled").checked = !!f0.enabled;
     $("fwd0-proto").value = f0.protocol || "vless-xhttp";
     $("fwd0-port").value = f0.port || 9800;
     $("fwd0-path").value = f0.path || "";
     $("fwd0-uuids").value = (f0.uuids || []).join("\n");
 
     var f1 = c.fwd1 || {};
-    $("fwd1-enabled").checked = !!f1.enabled;
     $("fwd1-proto").value = f1.protocol || "vless-xhttp";
     $("fwd1-port").value = f1.port || 9801;
     renderNodeSelectOptions($("fwd1-upstream"), nodes, f1.upstream_node_id || "", "(跟随默认)");
@@ -553,7 +597,6 @@
 
     // RproxyS (optional on public client)
     var crs = currentState.rproxys || {};
-    $("c-rs-enabled").checked = !!crs.enabled;
     $("c-rs-domain").value = crs.domain || "";
     $("c-rs-port").value = crs.listen_port || 20000;
     $("c-rs-security").value = crs.security || "tls";
@@ -563,7 +606,6 @@
 
     // RproxyC
     var rc = c.rproxyc || {};
-    $("rc-enabled").checked = !!rc.enabled;
     $("rc-domain").value = rc.tunnel_address || "";
     $("rc-port").value = rc.tunnel_port || 20000;
     $("rc-uuid").value = rc.tunnel_uuid || "";
@@ -575,7 +617,6 @@
 
     // WG
     var wg = c.wireguard || {};
-    $("wg-enabled").checked = !!wg.enabled;
     $("wg-endpoint").value = wg.endpoint_host || "";
     $("wg-port").value = wg.listen_port || 51820;
     $("wg-subnet").value = wg.subnet_cidr || "172.16.66.1/24";
@@ -584,12 +625,13 @@
 
     // DDNS
     var ddns = c.ddns || {};
-    $("ddns-enabled").checked = !!ddns.enabled;
     $("ddns-domain").value = ddns.domain || "";
     $("ddns-email").value = ddns.cf_email || "";
     $("ddns-token").value = "";
     $("ddns-token").placeholder = currentSecrets.has_ddns_cf_token ? "已保存 Token (留空不变)" : "输入 CF API Token";
     $("ddns-v6").checked = !!ddns.enable_ipv6;
+    syncRoutingInlineBars();
+    syncToggleButtonPairs();
   }
 
   function renderServerRelayForms() {
@@ -640,6 +682,7 @@
     $("sys-auto-update-core").checked = !!(currentState.system && currentState.system.auto_update_core);
     $("auth-listen").placeholder = defListen;
     $("auth-listen").value = (currentState.auth && currentState.auth.listen_addr) || defListen;
+    syncCertModeFields();
   }
 
   function renderCertSummary() {
@@ -663,12 +706,23 @@
     var activeID = currentState && currentState.client && currentState.client.active_node_id;
 
     nodes.forEach(function (n, idx) {
-      var tr = make("tr");
-      tr.appendChild(make("td", "", n.id === activeID ? "★ 活动" : ""));
-      tr.appendChild(make("td", "", n.name || n.id));
+      var isActive = n.id === activeID;
+      var tr = make("tr", isActive ? "is-active" : "");
+      var tdSt = make("td");
+      if (isActive) {
+        tdSt.appendChild(make("span", "status-badge ok", "当前"));
+      } else {
+        tdSt.appendChild(make("span", "text-muted", "-"));
+      }
+      tr.appendChild(tdSt);
+      tr.appendChild(make("td", "text-left", n.name || n.id));
       tr.appendChild(make("td", "", n.protocol || ""));
-      tr.appendChild(make("td", "mono", n.address + ":" + n.port));
-      tr.appendChild(make("td", "mono", n.tls_sni || n.address));
+      var tdAddr = make("td");
+      tdAddr.appendChild(make("div", "mono", n.address + ":" + n.port));
+      if (n.tls_sni && n.tls_sni !== n.address) {
+        tdAddr.appendChild(make("div", "sub-line mono", "SNI: " + n.tls_sni));
+      }
+      tr.appendChild(tdAddr);
 
       var tdLat = make("td");
       var pr = probeResultsMap[n.id];
@@ -692,6 +746,20 @@
           await refreshAll();
         } catch (e) { showToast(e.message, true); }
       });
+      var bTop = make("button", "btn btn-sm", "置顶");
+      bTop.type = "button";
+      bTop.title = "移动到列表顶部";
+      bTop.disabled = idx === 0;
+      bTop.addEventListener("click", function () {
+        if (idx > 0) {
+          var arr = currentState.client.nodes;
+          var item = arr.splice(idx, 1)[0];
+          arr.unshift(item);
+          renderNodesTable();
+          renderOverviewNodes();
+          refreshClientNodeSelects();
+        }
+      });
       var bUp = make("button", "btn btn-sm", "↑");
       bUp.type = "button";
       bUp.disabled = idx === 0;
@@ -700,6 +768,8 @@
           var arr = currentState.client.nodes;
           var tmp = arr[idx - 1]; arr[idx - 1] = arr[idx]; arr[idx] = tmp;
           renderNodesTable();
+          renderOverviewNodes();
+          refreshClientNodeSelects();
         }
       });
       var bDown = make("button", "btn btn-sm", "↓");
@@ -710,6 +780,8 @@
           var arr = currentState.client.nodes;
           var tmp = arr[idx + 1]; arr[idx + 1] = arr[idx]; arr[idx] = tmp;
           renderNodesTable();
+          renderOverviewNodes();
+          refreshClientNodeSelects();
         }
       });
       var bEdit = make("button", "btn btn-sm", "编辑");
@@ -732,6 +804,7 @@
       });
 
       actWrap.appendChild(bSel);
+      actWrap.appendChild(bTop);
       actWrap.appendChild(bUp);
       actWrap.appendChild(bDown);
       actWrap.appendChild(bEdit);
@@ -794,26 +867,30 @@
         });
       }
 
-      function addField(labelText, inputEl) {
+      function addField(labelText, inputEl, parent) {
         var lbl = make("label", "field mt");
         lbl.appendChild(make("span", "", labelText));
         inputEl.classList.add("form-control");
         lbl.appendChild(inputEl);
-        body.appendChild(lbl);
+        (parent || body).appendChild(lbl);
         return inputEl;
       }
 
-      var fName = addField("名称", make("input")); fName.value = node.name || "";
+      var row1 = make("div", "grid-2");
+      body.appendChild(row1);
+      var fName = addField("名称", make("input"), row1); fName.value = node.name || "";
       var fProto = make("select");
       ["vless-xhttp", "vless-reality", "vless-ws", "vmess-ws", "vmess-tcp", "socks5"].forEach(function (p) {
         var o = make("option", "", p); o.value = p;
         if (p === node.protocol) { o.selected = true; }
         fProto.appendChild(o);
       });
-      addField("协议", fProto);
+      addField("协议", fProto, row1);
 
-      var fAddr = addField("服务器地址", make("input")); fAddr.value = node.address || "";
-      var fPort = addField("端口", make("input")); fPort.type = "number"; fPort.value = node.port || 443;
+      var row2 = make("div", "grid-2");
+      body.appendChild(row2);
+      var fAddr = addField("服务器地址", make("input"), row2); fAddr.value = node.address || "";
+      var fPort = addField("端口", make("input"), row2); fPort.type = "number"; fPort.value = node.port || 443;
       var fUUID = addField("UUID", make("input")); fUUID.value = node.uuid || "";
       var fSNI = addField("TLS SNI (留空同地址)", make("input")); fSNI.value = node.tls_sni || "";
       var fPath = addField("Path (XHTTP / WS)", make("input")); fPath.value = node.path || "";
@@ -1329,7 +1406,7 @@
 
   function collectRoutingFromUI() {
     var c = currentState.client;
-    c.routing.divert.enabled = $("divert-enabled").checked;
+    c.routing.divert.enabled = !!(c.routing.divert && c.routing.divert.enabled);
     c.routing.divert.node_id = $("divert-node").value;
     c.routing.divert.chn_proxy_lan_ips = splitList($("divert-chn-lan").value);
     c.routing.divert.global_proxy_lan_ips = splitList($("divert-global-lan").value);
@@ -1343,7 +1420,7 @@
     c.routing.apple_node_id = $("apple-node").value;
     c.routing.steam_proxy = $("steam-proxy").checked;
 
-    c.routing.custom.enabled = $("custom-enabled").checked;
+    c.routing.custom.enabled = !!(c.routing.custom && c.routing.custom.enabled);
     c.routing.custom.node_id = $("custom-node").value;
     c.routing.custom.domains = splitList($("custom-domains").value);
     c.routing.custom.ips = splitList($("custom-ips").value);
@@ -1369,7 +1446,7 @@
     d.block_external_53 = $("dns-block53").checked;
     currentState.system.enable_ipv6 = $("dns-ipv6").checked;
     currentState.system.auto_update_rules = $("dns-auto-rules").checked;
-    d.enable_doh_server = $("dns-enable-doh-server").checked;
+    d.enable_doh_server = !!d.enable_doh_server;
     var dohPath = $("dns-doh-server-path").value.trim();
     if (dohPath && dohPath.charAt(0) !== "/") { dohPath = "/" + dohPath; }
     if (d.enable_doh_server && !dohPath) { dohPath = randomClientDoHPath(); }
@@ -1391,21 +1468,21 @@
   function collectForwardFromUI() {
     var c = currentState.client;
     c.fwd0 = {
-      enabled: $("fwd0-enabled").checked,
+      enabled: !!(c.fwd0 && c.fwd0.enabled),
       protocol: $("fwd0-proto").value,
       port: Number($("fwd0-port").value || 9800),
       path: $("fwd0-path").value.trim(),
       uuids: splitList($("fwd0-uuids").value)
     };
     c.fwd1 = {
-      enabled: $("fwd1-enabled").checked,
+      enabled: !!(c.fwd1 && c.fwd1.enabled),
       protocol: $("fwd1-proto").value,
       port: Number($("fwd1-port").value || 9801),
       upstream_node_id: $("fwd1-upstream").value,
       path: $("fwd1-path").value.trim(),
       uuids: splitList($("fwd1-uuids").value)
     };
-    c.rproxyc.enabled = $("rc-enabled").checked;
+    c.rproxyc.enabled = !!(c.rproxyc && c.rproxyc.enabled);
     c.rproxyc.tunnel_address = $("rc-domain").value.trim();
     c.rproxyc.tunnel_port = Number($("rc-port").value || 20000);
     c.rproxyc.tunnel_uuid = $("rc-uuid").value.trim();
@@ -1415,7 +1492,7 @@
     c.rproxyc.out_direct = $("rc-out-direct").checked;
 
     var crs = currentState.rproxys = currentState.rproxys || {};
-    crs.enabled = $("c-rs-enabled").checked;
+    crs.enabled = !!crs.enabled;
     crs.domain = $("c-rs-domain").value.trim();
     crs.listen_port = Number($("c-rs-port").value || 20000);
     crs.security = $("c-rs-security").value;
@@ -1425,7 +1502,7 @@
 
   function collectWGFromUI() {
     var wg = currentState.client.wireguard;
-    wg.enabled = $("wg-enabled").checked;
+    wg.enabled = !!wg.enabled;
     wg.endpoint_host = $("wg-endpoint").value.trim();
     wg.listen_port = Number($("wg-port").value || 51820);
     wg.subnet_cidr = $("wg-subnet").value.trim();
@@ -1433,7 +1510,7 @@
 
   function collectDDNSFromUI() {
     var ddns = currentState.client.ddns;
-    ddns.enabled = $("ddns-enabled").checked;
+    ddns.enabled = !!ddns.enabled;
     ddns.domain = $("ddns-domain").value.trim();
     ddns.cf_email = $("ddns-email").value.trim();
     if ($("ddns-token").value.trim()) {
@@ -1491,11 +1568,13 @@
     cnEl.textContent = "国内线路: 探测中...";
     glEl.textContent = "国外线路: 探测中...";
     try {
-      var res = await api("POST", "/api/v1/connectivity", { with_ips: true });
+      var res = await api("POST", "/api/v1/connectivity", {});
       var cn = res.cn || {};
       var gl = res.global || {};
-      var cnDetail = cn.ok ? (cn.latency_ms + "ms" + (res.cn_ip ? (" · " + res.cn_ip) : "")) : (cn.error || "不通");
-      var glDetail = gl.ok ? (gl.latency_ms + "ms" + (res.global_ip ? (" · " + res.global_ip) : "")) : (gl.error || "不通");
+      var cnTarget = cn.target ? (cn.target + " · ") : "";
+      var glTarget = gl.target ? (gl.target + " · ") : "";
+      var cnDetail = cn.ok ? (cnTarget + cn.latency_ms + "ms") : (cn.error || (cn.target ? (cn.target + " 不通") : "不通"));
+      var glDetail = gl.ok ? (glTarget + gl.latency_ms + "ms") : (gl.error || (gl.target ? (gl.target + " 不通") : "不通"));
       cnEl.textContent = (cn.ok ? "✓ 国内 " : "✗ 国内 ") + cnDetail;
       glEl.textContent = (gl.ok ? "✓ 国外 " : "✗ 国外 ") + glDetail;
     } catch (e) {
@@ -1569,11 +1648,27 @@
   document.querySelectorAll("#main-tabs .tab").forEach(function (t) {
     t.addEventListener("click", function () { setTab(t.getAttribute("data-tab")); });
   });
+  $("cert-mode").addEventListener("change", syncCertModeFields);
   $("nav-brand-link").addEventListener("click", function (ev) { ev.preventDefault(); setTab("overview"); });
   $("breadcrumb-home").addEventListener("click", function (ev) { ev.preventDefault(); setTab("overview"); });
   $("btn-sidebar-toggle").addEventListener("click", function () {
-    $("app-view").classList.toggle("sidebar-toggled");
+    $("app-view").classList.toggle("sidebar-expanded");
   });
+
+  function bindStaticModal(modalID, closeBtnID) {
+    var m = $(modalID);
+    var c = $(closeBtnID);
+    if (!m || !c) { return; }
+    c.addEventListener("click", function () { m.classList.add("hidden"); });
+    m.addEventListener("click", function (ev) {
+      if (ev.target === m) { m.classList.add("hidden"); }
+    });
+  }
+  bindStaticModal("modal-nodesm", "close-modal-nodesm");
+  bindStaticModal("modal-nodedt", "close-modal-nodedt");
+  bindStaticModal("modal-nodecu", "close-modal-nodecu");
+  bindStaticModal("modal-dns-bw", "close-modal-dns-bw");
+  bindStaticModal("modal-dns-rules", "close-modal-dns-rules");
 
   $("btn-mark-host").addEventListener("click", function () {
     openModal("备注本机", function (body) {
@@ -1624,7 +1719,6 @@
     }
   });
 
-  $("btn-logout").addEventListener("click", doLogout);
   $("btn-sidebar-logout").addEventListener("click", doLogout);
 
   $("btn-apply-now").addEventListener("click", async function () {
@@ -1676,15 +1770,47 @@
     runConnectivityProbe(false);
   });
 
-  $("btn-jump-nodesm").addEventListener("click", function () {
-    setTab("routing");
-    $("card-nodesm").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("btn-open-nodesm").addEventListener("click", function () {
+    $("modal-nodesm").classList.remove("hidden");
   });
-  $("btn-jump-nodecu").addEventListener("click", function () {
-    setTab("routing");
-    $("card-nodecu").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("btn-clear-routing").addEventListener("click", function () {
+    if (!window.confirm("确认清理所有分流规则（NodeDT / NodeCU / NodeSM）？")) { return; }
+    var r = currentState.client.routing;
+    r.divert.enabled = false;
+    r.custom.enabled = false;
+    r.service_map = {};
+    r.apple_node_id = "";
+    r.steam_proxy = false;
+    saveAndApplyState("已清理所有分流规则");
   });
-  $("btn-jump-nodes").addEventListener("click", function () { setTab("nodes"); });
+  $("btn-open-nodedt").addEventListener("click", function () {
+    $("modal-nodedt").classList.remove("hidden");
+  });
+  $("btn-toggle-nodedt").addEventListener("click", function () {
+    currentState.client.routing.divert.enabled = !currentState.client.routing.divert.enabled;
+    collectRoutingFromUI();
+    saveAndApplyState(currentState.client.routing.divert.enabled ? "已开启本地局域网分流" : "已关闭本地局域网分流");
+  });
+  $("divert-node").addEventListener("change", function () {
+    if (currentState.client.routing.divert.enabled) {
+      collectRoutingFromUI();
+      saveAndApplyState("已更新本地局域网分流节点");
+    }
+  });
+  $("btn-open-nodecu").addEventListener("click", function () {
+    $("modal-nodecu").classList.remove("hidden");
+  });
+  $("btn-toggle-nodecu").addEventListener("click", function () {
+    currentState.client.routing.custom.enabled = !currentState.client.routing.custom.enabled;
+    collectRoutingFromUI();
+    saveAndApplyState(currentState.client.routing.custom.enabled ? "已开启自定义分流" : "已关闭自定义分流");
+  });
+  $("custom-node").addEventListener("change", function () {
+    if (currentState.client.routing.custom.enabled) {
+      collectRoutingFromUI();
+      saveAndApplyState("已更新自定义分流节点");
+    }
+  });
 
   $("btn-probe-nodes-overview").addEventListener("click", runNodesProbe);
 
@@ -1709,11 +1835,18 @@
       }
     });
   }
-  $("dns-enable-doh-server").addEventListener("change", function () {
-    $("dns-doh-server-box").classList.toggle("hidden", !$("dns-enable-doh-server").checked);
-    if ($("dns-enable-doh-server").checked && !$("dns-doh-server-path").value.trim()) {
+  $("btn-doh-srv-off").addEventListener("click", function () {
+    currentState.client.dns.enable_doh_server = false;
+    collectDNSFromUI();
+    saveAndApplyState("已关闭本机 DoH 服务端");
+  });
+  $("btn-doh-srv-on").addEventListener("click", function () {
+    currentState.client.dns.enable_doh_server = true;
+    if (!$("dns-doh-server-path").value.trim()) {
       $("dns-doh-server-path").value = randomClientDoHPath();
     }
+    collectDNSFromUI();
+    saveAndApplyState("本机 DoH 服务端已保存并应用");
   });
   $("btn-gen-client-doh-path").addEventListener("click", function () {
     $("dns-doh-server-path").value = randomClientDoHPath();
@@ -1738,23 +1871,47 @@
   $("btn-nodesm-clear").addEventListener("click", function () {
     document.querySelectorAll("[data-nodesm-svc]").forEach(function (sel) { sel.value = ""; });
   });
-  $("btn-save-routing").addEventListener("click", function () {
+  $("btn-save-nodesm").addEventListener("click", function () {
     collectRoutingFromUI();
-    saveAndApplyState("分流规则已保存并应用");
+    $("modal-nodesm").classList.add("hidden");
+    saveAndApplyState("预定义分流规则已保存并应用");
+  });
+  $("btn-save-nodedt").addEventListener("click", function () {
+    collectRoutingFromUI();
+    $("modal-nodedt").classList.add("hidden");
+    saveAndApplyState("局域网分流规则已保存并应用");
+  });
+  $("btn-save-nodecu").addEventListener("click", function () {
+    collectRoutingFromUI();
+    $("modal-nodecu").classList.add("hidden");
+    saveAndApplyState("自定义分流规则已保存并应用");
+  });
+
+  $("btn-open-dns-bw").addEventListener("click", function () {
+    $("modal-dns-bw").classList.remove("hidden");
+  });
+  $("btn-save-dns-bw").addEventListener("click", function () {
+    collectDNSFromUI();
+    $("modal-dns-bw").classList.add("hidden");
+    saveAndApplyState("黑白名单已保存并应用");
+  });
+  $("btn-open-dns-rules").addEventListener("click", function () {
+    $("modal-dns-rules").classList.remove("hidden");
+    loadRulesStatus();
   });
 
   $("btn-probe-doh").addEventListener("click", async function () {
     var box = $("doh-probe-results");
     clearEl(box);
-    box.appendChild(make("div", "text-muted", "正在探测 DoH 上游..."));
+    box.appendChild(make("span", "text-muted", "正在探测 DoH..."));
     try {
       var res = await api("POST", "/api/v1/nodes/probe", { include_doh: true });
       clearEl(box);
       (res.doh_results || []).forEach(function (r) {
-        var el = make("div", "conn-box");
-        el.appendChild(make("div", "mono", r.url));
-        el.appendChild(make("span", r.ok ? "status-badge ok mt" : "status-badge fail mt",
-          r.ok ? ("正常 · " + r.latency_ms + " ms") : (r.error || "失败")));
+        var el = make("div", "doh-probe-chip");
+        el.appendChild(make("span", "mono", r.url));
+        el.appendChild(make("span", r.ok ? "status-badge ok" : "status-badge fail",
+          r.ok ? (r.latency_ms + " ms") : (r.error || "失败")));
         box.appendChild(el);
       });
     } catch (e) { clearEl(box); showToast(e.message, true); }
@@ -1839,9 +1996,51 @@
     openRproxySAddMapModal(function () { renderRproxySMappingsTo($("c-rs-map-tbody")); });
   });
 
-  $("btn-save-forward").addEventListener("click", function () {
+  $("btn-fwd0-off").addEventListener("click", function () {
+    currentState.client.fwd0.enabled = false;
     collectForwardFromUI();
-    saveAndApplyState("转发与 RproxyS/RproxyC 已保存并应用");
+    saveAndApplyState("已关闭 FWD0");
+  });
+  $("btn-fwd0-on").addEventListener("click", function () {
+    currentState.client.fwd0.enabled = true;
+    collectForwardFromUI();
+    saveAndApplyState("FWD0 已保存并应用");
+  });
+  $("btn-fwd1-off").addEventListener("click", function () {
+    currentState.client.fwd1.enabled = false;
+    collectForwardFromUI();
+    saveAndApplyState("已关闭 FWD1");
+  });
+  $("btn-fwd1-on").addEventListener("click", function () {
+    currentState.client.fwd1.enabled = true;
+    collectForwardFromUI();
+    saveAndApplyState("FWD1 已保存并应用");
+  });
+  $("btn-save-relay-client").addEventListener("click", function () {
+    collectForwardFromUI();
+    saveAndApplyState("端口转发规则已保存并应用");
+  });
+  $("btn-c-rs-off").addEventListener("click", function () {
+    currentState.rproxys = currentState.rproxys || {};
+    currentState.rproxys.enabled = false;
+    collectForwardFromUI();
+    saveAndApplyState("已关闭 RproxyS");
+  });
+  $("btn-c-rs-on").addEventListener("click", function () {
+    currentState.rproxys = currentState.rproxys || {};
+    currentState.rproxys.enabled = true;
+    collectForwardFromUI();
+    saveAndApplyState("RproxyS 已保存并应用");
+  });
+  $("btn-rc-off").addEventListener("click", function () {
+    currentState.client.rproxyc.enabled = false;
+    collectForwardFromUI();
+    saveAndApplyState("已关闭 RproxyC");
+  });
+  $("btn-rc-on").addEventListener("click", function () {
+    currentState.client.rproxyc.enabled = true;
+    collectForwardFromUI();
+    saveAndApplyState("RproxyC 已保存并应用");
   });
 
   $("btn-wg-regen-server").addEventListener("click", async function () {
@@ -1868,12 +2067,24 @@
       await refreshAll();
     } catch (e) { showToast(e.message, true); }
   });
-  $("btn-save-wg").addEventListener("click", function () {
+  $("btn-wg-off").addEventListener("click", function () {
+    currentState.client.wireguard.enabled = false;
+    collectWGFromUI();
+    saveAndApplyState("已关闭 WireGuard");
+  });
+  $("btn-wg-on").addEventListener("click", function () {
+    currentState.client.wireguard.enabled = true;
     collectWGFromUI();
     saveAndApplyState("WireGuard 配置已保存并应用");
   });
 
-  $("btn-save-ddns").addEventListener("click", function () {
+  $("btn-ddns-off").addEventListener("click", function () {
+    currentState.client.ddns.enabled = false;
+    collectDDNSFromUI();
+    saveAndApplyState("已关闭 CloudFlare DDNS");
+  });
+  $("btn-ddns-on").addEventListener("click", function () {
+    currentState.client.ddns.enabled = true;
     collectDDNSFromUI();
     saveAndApplyState("DDNS 配置已保存并应用");
   });
@@ -1887,7 +2098,7 @@
   $("btn-ddns-check-ips").addEventListener("click", async function () {
     try {
       var res = await api("POST", "/api/v1/connectivity", { with_ips: true });
-      $("ddns-ip-result").textContent = "本机直连 IPv4: " + (res.cn_ip || "未知") + " | 代理出口 IP: " + (res.global_ip || "未知");
+      $("ddns-ip-result").value = "本机直连: " + (res.cn_ip || "未知") + "  |  代理出口: " + (res.global_ip || "未知");
     } catch (e) { showToast(e.message, true); }
   });
 
@@ -1956,34 +2167,28 @@
   $("btn-backup-download").addEventListener("click", function () {
     window.location.href = "/api/v1/backup";
   });
+  var pendingRestoreJSON = "";
   $("restore-file").addEventListener("change", function (ev) {
     var f = ev.target.files && ev.target.files[0];
-    if (!f) { return; }
+    if (!f) { pendingRestoreJSON = ""; return; }
     var reader = new FileReader();
-    reader.onload = function () { $("restore-json").value = String(reader.result || ""); };
+    reader.onload = function () { pendingRestoreJSON = String(reader.result || ""); };
     reader.readAsText(f);
   });
   $("btn-restore-v3").addEventListener("click", async function () {
+    if (!pendingRestoreJSON.trim()) {
+      showToast("请先选择备份 JSON 文件", true);
+      return;
+    }
     try {
       var res = await api("POST", "/api/v1/migrate", {
         kind: "v3_state",
-        raw_json: $("restore-json").value,
+        raw_json: pendingRestoreJSON,
         apply: $("restore-apply").checked
       });
+      pendingRestoreJSON = "";
+      $("restore-file").value = "";
       showToast("备份恢复成功 (" + (res.notes || []).length + " 提示)");
-      await refreshAll();
-    } catch (e) { showToast(e.message, true); }
-  });
-
-  $("btn-migrate").addEventListener("click", async function () {
-    try {
-      var res = await api("POST", "/api/v1/migrate", {
-        kind: $("mig-kind").value,
-        path: $("mig-path").value.trim(),
-        raw_json: $("mig-raw").value,
-        apply: $("mig-apply").checked
-      });
-      showToast("导入成功 (" + (res.notes || []).length + " 条迁移提示)");
       await refreshAll();
     } catch (e) { showToast(e.message, true); }
   });

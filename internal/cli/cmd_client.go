@@ -483,10 +483,13 @@ func cmdNode(store *state.Store, exec reconcile.SystemExecutor, args []string, s
 		} else {
 			targets = st.Client.Nodes
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		for _, n := range targets {
-			res := daemon.ProbeNodeHealth(ctx, n, 5*time.Second, false)
+		results := daemon.ProbeNodesConcurrent(ctx, targets, 6, func(pCtx context.Context, n state.OutboundNode) daemon.ProbeNodeResult {
+			return daemon.ProbeNodeHealth(pCtx, n, 5*time.Second, false)
+		})
+		for i, n := range targets {
+			res := results[i]
 			if res.Healthy {
 				fmt.Fprintf(stdout, "[OK]   %-14s %-16s %4d ms (code=%d)\n", n.ID, n.Name, res.LatencyMS, res.StatusCode)
 			} else {

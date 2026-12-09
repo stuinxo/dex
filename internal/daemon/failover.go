@@ -3,11 +3,15 @@ package daemon
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stuinxo/dex/internal/render"
@@ -42,18 +46,18 @@ func ProbeNodeHealth(ctx context.Context, n state.OutboundNode, timeout time.Dur
 		conn, err := socks5out.DialSOCKS5(ctx, targetTCP, n.Username, n.Password, "1.1.1.1:443")
 		lat := time.Since(start).Milliseconds()
 		if err != nil {
-			return ProbeNodeResult{NodeID: n.ID, Healthy: false, LatencyMS: lat, Error: err.Error()}
+			return ProbeNodeResult{NodeID: n.ID, Healthy: false, LatencyMS: lat, Error: FormatProbeError(err)}
 		}
 		_ = conn.Close()
 		return ProbeNodeResult{NodeID: n.ID, Healthy: true, LatencyMS: lat}
 
 	case "vless-reality", "vmess-tcp":
-		var d net.Dialer
+		d := newDirectDialer()
 		d.Timeout = timeout
 		conn, err := d.DialContext(ctx, "tcp", targetTCP)
 		lat := time.Since(start).Milliseconds()
 		if err != nil {
-			return ProbeNodeResult{NodeID: n.ID, Healthy: false, LatencyMS: lat, Error: err.Error()}
+			return ProbeNodeResult{NodeID: n.ID, Healthy: false, LatencyMS: lat, Error: FormatProbeError(err)}
 		}
 		_ = conn.Close()
 		return ProbeNodeResult{NodeID: n.ID, Healthy: true, LatencyMS: lat}
@@ -61,62 +65,182 @@ func ProbeNodeHealth(ctx context.Context, n state.OutboundNode, timeout time.Dur
 	default: // vless-xhttp, vless-ws, vmess-ws (HTTPS/TLS, supports HTTP/2 & HTTP/1.1 ALPN)
 		sni := n.EffectiveSNI()
 		path := render.NormalizePath(n.Path, n.UUID)
-		tr := &http.Transport{
-			DisableKeepAlives: true,
-			ForceAttemptHTTP2: true,
-			TLSClientConfig: &tls.Config{
-				ServerName:         sni,
-				MinVersion:         tls.VersionTLS12,
-				InsecureSkipVerify: insecureSkipVerifyForTest,
-			},
-			DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(dialCtx, "tcp", targetTCP)
-			},
-		}
-		defer tr.CloseIdleConnections()
-
-		client := &http.Client{
-			Transport: tr,
-			Timeout:   timeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
 		reqURL := fmt.Sprintf("https://%s%s", net.JoinHostPort(strings.Trim(sni, "[]"), strconv.Itoa(port)), path)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-		if err != nil {
-			return ProbeNodeResult{NodeID: n.ID, Healthy: false, Error: err.Error()}
+		var lastErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			forceH2 := attempt == 0
+			tr := &http.Transport{
+				DisableKeepAlives: true,
+				ForceAttemptHTTP2: forceH2,
+				TLSClientConfig: &tls.Config{
+					ServerName:         sni,
+					MinVersion:         tls.VersionTLS12,
+					InsecureSkipVerify: insecureSkipVerifyForTest,
+				},
+				DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+					return newDirectDialer().DialContext(dialCtx, "tcp", targetTCP)
+				},
+			}
+			client := &http.Client{
+				Transport: tr,
+				Timeout:   timeout,
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+			if err != nil {
+				tr.CloseIdleConnections()
+				return ProbeNodeResult{NodeID: n.ID, Healthy: false, Error: FormatProbeError(err)}
+			}
+			resp, err := client.Do(req)
+			tr.CloseIdleConnections()
+			if err != nil {
+				lastErr = err
+				if attempt == 0 && isRetryableProbeErr(err) && ctx.Err() == nil {
+					select {
+					case <-ctx.Done():
+					case <-time.After(150 * time.Millisecond):
+						continue
+					}
+				}
+				lat := time.Since(start).Milliseconds()
+				return ProbeNodeResult{NodeID: n.ID, Healthy: false, LatencyMS: lat, Error: FormatProbeError(err)}
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			lat := time.Since(start).Milliseconds()
+			healthy := resp.StatusCode == 200 || resp.StatusCode == 204 ||
+				resp.StatusCode == 301 || resp.StatusCode == 302 ||
+				resp.StatusCode == 400 || resp.StatusCode == 404
+			errMsg := ""
+			if !healthy {
+				errMsg = fmt.Sprintf("HTTP %d", resp.StatusCode)
+			}
+			return ProbeNodeResult{
+				NodeID:     n.ID,
+				Healthy:    healthy,
+				StatusCode: resp.StatusCode,
+				LatencyMS:  lat,
+				Error:      errMsg,
+			}
 		}
-		resp, err := client.Do(req)
-		lat := time.Since(start).Milliseconds()
-		if err != nil {
-			return ProbeNodeResult{NodeID: n.ID, Healthy: false, LatencyMS: lat, Error: err.Error()}
-		}
-		_ = resp.Body.Close()
-		healthy := resp.StatusCode == 200 || resp.StatusCode == 204 ||
-			resp.StatusCode == 301 || resp.StatusCode == 302 ||
-			resp.StatusCode == 400 || resp.StatusCode == 404
-		return ProbeNodeResult{
-			NodeID:     n.ID,
-			Healthy:    healthy,
-			StatusCode: resp.StatusCode,
-			LatencyMS:  lat,
-		}
+		return ProbeNodeResult{NodeID: n.ID, Healthy: false, LatencyMS: time.Since(start).Milliseconds(), Error: FormatProbeError(lastErr)}
 	}
 }
 
-// DefaultEgressProbe checks live proxy egress connectivity over HTTPS.
-func DefaultEgressProbe(ctx context.Context) bool {
-	targets := []string{
-		"https://www.cloudflare.com/cdn-cgi/trace",
-		"https://1.1.1.1",
+// FormatProbeError converts verbose Go network/HTTP errors into concise user-facing labels.
+func FormatProbeError(err error) string {
+	if err == nil {
+		return ""
 	}
-	client := &http.Client{
-		Timeout: 4 * time.Second,
+	lower := strings.ToLower(err.Error())
+	var ne net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) ||
+		strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded") {
+		return "超时"
+	}
+	if errors.Is(err, context.Canceled) || strings.Contains(lower, "context canceled") {
+		return "已取消"
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		lower == "eof" || strings.HasSuffix(lower, ": eof") {
+		return "连接断开"
+	}
+	if strings.Contains(lower, "connection reset") {
+		return "连接重置"
+	}
+	if strings.Contains(lower, "connection refused") {
+		return "连接被拒"
+	}
+	if strings.Contains(lower, "no such host") || strings.Contains(lower, "lookup ") {
+		return "DNS 失败"
+	}
+	if strings.Contains(lower, "network is unreachable") || strings.Contains(lower, "no route to host") {
+		return "网络不可达"
+	}
+	if strings.Contains(lower, "tls:") || strings.Contains(lower, "x509:") || strings.Contains(lower, "remote error:") {
+		return "TLS 错误"
+	}
+	raw := err.Error()
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		raw = ue.Err.Error()
+	}
+	raw = strings.TrimSpace(raw)
+	runes := []rune(raw)
+	if len(runes) > 24 {
+		return string(runes[:24]) + "..."
+	}
+	return raw
+}
+
+func isRetryableProbeErr(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return errors.Is(err, io.EOF) || strings.Contains(msg, "eof") || strings.Contains(msg, "connection reset")
+}
+
+// ProbeNodesConcurrent probes nodes with bounded concurrency while preserving input order.
+func ProbeNodesConcurrent(ctx context.Context, nodes []state.OutboundNode, maxConcurrency int, fn func(context.Context, state.OutboundNode) ProbeNodeResult) []ProbeNodeResult {
+	results := make([]ProbeNodeResult, len(nodes))
+	if len(nodes) == 0 || fn == nil {
+		return results
+	}
+	if maxConcurrency <= 0 {
+		maxConcurrency = 6
+	}
+	if maxConcurrency > len(nodes) {
+		maxConcurrency = len(nodes)
+	}
+	jobs := make(chan int, len(nodes))
+	for i := range nodes {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	for w := 0; w < maxConcurrency; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				results[idx] = fn(ctx, nodes[idx])
+			}
+		}()
+	}
+	wg.Wait()
+	return results
+}
+
+// DefaultEgressProbe checks live proxy egress connectivity over HTTPS using domain targets.
+func DefaultEgressProbe(ctx context.Context) bool {
+	return DefaultEgressProbeWithClient(ctx, newEgressProbeHTTPClient(4*time.Second), defaultEgressProbeURLs)
+}
+
+var defaultEgressProbeURLs = []string{
+	"https://www.cloudflare.com/cdn-cgi/trace",
+	"https://cp.cloudflare.com/generate_204",
+}
+
+func newEgressProbeHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			ForceAttemptHTTP2: true,
+		},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
+	}
+}
+
+// DefaultEgressProbeWithClient tests domain-based HTTPS egress reachability with strict 200/204 checks.
+func DefaultEgressProbeWithClient(ctx context.Context, client *http.Client, targets []string) bool {
+	if client == nil {
+		client = newEgressProbeHTTPClient(4 * time.Second)
 	}
 	for _, u := range targets {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -127,8 +251,9 @@ func DefaultEgressProbe(ctx context.Context) bool {
 		if err != nil {
 			continue
 		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		if resp.StatusCode >= 200 && resp.StatusCode < 405 {
+		if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent {
 			return true
 		}
 	}
@@ -233,12 +358,13 @@ func (f *FailoverController) Step(ctx context.Context, st *state.State) {
 		}
 	}
 
-	// 1. Failback: check higher-priority nodes (0 .. activeIdx-1)
+	// 1. Failback: probe higher-priority nodes (0 .. activeIdx-1) concurrently,
+	// then evaluate results in strict priority order.
 	if activeIdx > 0 {
-		for i := 0; i < activeIdx; i++ {
-			cand := st.Client.Nodes[i]
-			res := f.probeNodeTracked(ctx, cand)
-			if res.Healthy {
+		higher := st.Client.Nodes[:activeIdx]
+		higherRes := ProbeNodesConcurrent(ctx, higher, 6, f.probeNodeTracked)
+		for i, cand := range higher {
+			if higherRes[i].Healthy {
 				f.recoverCounts[cand.ID]++
 				f.log("INFO", fmt.Sprintf("higher-priority node [%s] %s healthy (%d/%d)",
 					cand.ID, cand.Name, f.recoverCounts[cand.ID], f.RecoverThreshold))
@@ -285,34 +411,45 @@ func (f *FailoverController) Step(ctx context.Context, st *state.State) {
 		return
 	}
 
-	// 3. Failover to next healthy node in priority order
+	// 3. Failover to next healthy node in priority order (batched parallel probe for fast cutover)
+	var backups []state.OutboundNode
 	for _, cand := range st.Client.Nodes {
-		if cand.ID == active.ID {
-			continue
+		if cand.ID != active.ID {
+			backups = append(backups, cand)
 		}
-		res := f.probeNodeTracked(ctx, cand)
-		if !res.Healthy {
-			f.log("WARN", fmt.Sprintf("backup node [%s] %s unreachable", cand.ID, cand.Name))
-			continue
+	}
+	const failoverBatchSize = 4
+	for start := 0; start < len(backups); start += failoverBatchSize {
+		end := start + failoverBatchSize
+		if end > len(backups) {
+			end = len(backups)
 		}
-		if err := f.SwitchNode(ctx, cand.ID); err != nil {
-			f.log("ERROR", fmt.Sprintf("failover switch to %s failed: %v", cand.ID, err))
-			continue
+		batch := backups[start:end]
+		batchRes := ProbeNodesConcurrent(ctx, batch, failoverBatchSize, f.probeNodeTracked)
+		for i, cand := range batch {
+			if !batchRes[i].Healthy {
+				f.log("WARN", fmt.Sprintf("backup node [%s] %s unreachable", cand.ID, cand.Name))
+				continue
+			}
+			if err := f.SwitchNode(ctx, cand.ID); err != nil {
+				f.log("ERROR", fmt.Sprintf("failover switch to %s failed: %v", cand.ID, err))
+				continue
+			}
+			msg := fmt.Sprintf("FAILOVER switched active node from [%s] %s to [%s] %s", active.ID, active.Name, cand.ID, cand.Name)
+			f.log("WARN", msg)
+			f.emitEvent(ctx, st, "failover", "warn", "DEX Node Failover", msg)
+			if cand.Protocol == "vless-reality" {
+				f.autoSwitchedNodeID = cand.ID
+			} else {
+				f.autoSwitchedNodeID = ""
+			}
+			f.failCount = 0
+			f.allDownAlerted = false
+			for k := range f.recoverCounts {
+				delete(f.recoverCounts, k)
+			}
+			return
 		}
-		msg := fmt.Sprintf("FAILOVER switched active node from [%s] %s to [%s] %s", active.ID, active.Name, cand.ID, cand.Name)
-		f.log("WARN", msg)
-		f.emitEvent(ctx, st, "failover", "warn", "DEX Node Failover", msg)
-		if cand.Protocol == "vless-reality" {
-			f.autoSwitchedNodeID = cand.ID
-		} else {
-			f.autoSwitchedNodeID = ""
-		}
-		f.failCount = 0
-		f.allDownAlerted = false
-		for k := range f.recoverCounts {
-			delete(f.recoverCounts, k)
-		}
-		return
 	}
 	f.log("ERROR", "all backup nodes unreachable; retaining current active node")
 	if !f.allDownAlerted {

@@ -182,7 +182,7 @@ func TestWebSecurityAuthRateLimitCSRFAndRedaction(t *testing.T) {
 	}
 	uiBody, _ := io.ReadAll(uiResp.Body)
 	_ = uiResp.Body.Close()
-	if uiResp.StatusCode != 200 || !strings.Contains(string(uiBody), "寒月 · DEX") {
+	if uiResp.StatusCode != 200 || !strings.Contains(string(uiBody), "<title>DEX</title>") {
 		t.Fatalf("expected embedded index.html, got status=%d", uiResp.StatusCode)
 	}
 	if uiResp.Header.Get("X-Frame-Options") != "DENY" || uiResp.Header.Get("X-Content-Type-Options") != "nosniff" {
