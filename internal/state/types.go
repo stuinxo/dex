@@ -103,18 +103,20 @@ type ClientConfig struct {
 }
 
 type OutboundNode struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Protocol       string `json:"protocol"` // vless-xhttp | vless-reality | vless-ws | vmess-ws | vmess-tcp | socks5
-	Address        string `json:"address"`
-	Port           int    `json:"port"`
-	UUID           string `json:"uuid,omitempty"`
-	TLSSNI         string `json:"tls_sni,omitempty"`
-	Path           string `json:"path,omitempty"`
-	RealityPubKey  string `json:"reality_pubkey,omitempty"`
-	RealityShortID string `json:"reality_shortid,omitempty"`
-	Username       string `json:"username,omitempty"`
-	Password       string `json:"password,omitempty"`
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	Protocol              string `json:"protocol"` // vless-xhttp | vless-reality | vless-ws | vmess-ws | vmess-tcp | socks5
+	Address               string `json:"address"`
+	Port                  int    `json:"port"`
+	UUID                  string `json:"uuid,omitempty"`
+	TLSSNI                string `json:"tls_sni,omitempty"`
+	WSHost                string `json:"ws_host,omitempty"`
+	Path                  string `json:"path,omitempty"`
+	XHTTPSingleConnection bool   `json:"xhttp_single_connection,omitempty"`
+	RealityPubKey         string `json:"reality_pubkey,omitempty"`
+	RealityShortID        string `json:"reality_shortid,omitempty"`
+	Username              string `json:"username,omitempty"`
+	Password              string `json:"password,omitempty"`
 }
 
 type RoutingConfig struct {

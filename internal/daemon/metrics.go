@@ -39,7 +39,16 @@ type NodeMetricsSummary struct {
 type NodeMetricsTracker struct {
 	mu      sync.RWMutex
 	maxPer  int
-	samples map[string][]NodeProbeSample
+	samples map[string]*nodeSampleWindow
+}
+
+type nodeSampleWindow struct {
+	samples []NodeProbeSample
+	next    int
+}
+
+func (w *nodeSampleWindow) at(i int) NodeProbeSample {
+	return w.samples[(w.next+i)%len(w.samples)]
 }
 
 // NewNodeMetricsTracker constructs a tracker keeping up to maxPer samples per node (default 60).
@@ -49,7 +58,7 @@ func NewNodeMetricsTracker(maxPer int) *NodeMetricsTracker {
 	}
 	return &NodeMetricsTracker{
 		maxPer:  maxPer,
-		samples: make(map[string][]NodeProbeSample),
+		samples: make(map[string]*nodeSampleWindow),
 	}
 }
 
@@ -67,11 +76,17 @@ func (m *NodeMetricsTracker) Record(res ProbeNodeResult) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	list := append(m.samples[res.NodeID], sample)
-	if len(list) > m.maxPer {
-		list = append([]NodeProbeSample(nil), list[len(list)-m.maxPer:]...)
+	w := m.samples[res.NodeID]
+	if w == nil {
+		w = &nodeSampleWindow{samples: make([]NodeProbeSample, 0, m.maxPer)}
+		m.samples[res.NodeID] = w
 	}
-	m.samples[res.NodeID] = list
+	if len(w.samples) < m.maxPer {
+		w.samples = append(w.samples, sample)
+	} else {
+		w.samples[w.next] = sample
+		w.next = (w.next + 1) % len(w.samples)
+	}
 }
 
 // Summaries computes per-node latency and packet-loss summaries.
@@ -84,20 +99,24 @@ func (m *NodeMetricsTracker) Summaries(nodes []state.OutboundNode) []NodeMetrics
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	build := func(id, name, proto string, list []NodeProbeSample) NodeMetricsSummary {
+	build := func(id, name, proto string, window *nodeSampleWindow) NodeMetricsSummary {
+		count := 0
+		if window != nil {
+			count = len(window.samples)
+		}
 		sum := NodeMetricsSummary{
 			NodeID:      id,
 			Name:        name,
 			Protocol:    proto,
-			SampleCount: len(list),
+			SampleCount: count,
 		}
-		if len(list) == 0 {
+		if count == 0 {
 			return sum
 		}
 		var totalLat int64
 		var minLat, maxLat int64
 		hasLat := false
-		for _, s := range list {
+		for _, s := range window.samples {
 			if s.Healthy {
 				sum.SuccessCount++
 				if !hasLat {
@@ -115,7 +134,7 @@ func (m *NodeMetricsTracker) Summaries(nodes []state.OutboundNode) []NodeMetrics
 				totalLat += s.LatencyMS
 			}
 		}
-		last := list[len(list)-1]
+		last := window.at(count - 1)
 		sum.LastHealthy = last.Healthy
 		sum.LastLatencyMS = last.LatencyMS
 		sum.LastCheckedAt = last.Timestamp
@@ -130,10 +149,13 @@ func (m *NodeMetricsTracker) Summaries(nodes []state.OutboundNode) []NodeMetrics
 
 		// Return up to the last 20 samples for compact sparkline/trend rendering.
 		start := 0
-		if len(list) > 20 {
-			start = len(list) - 20
+		if count > 20 {
+			start = count - 20
 		}
-		sum.Recent = append([]NodeProbeSample(nil), list[start:]...)
+		sum.Recent = make([]NodeProbeSample, count-start)
+		for i := start; i < count; i++ {
+			sum.Recent[i-start] = window.at(i)
+		}
 		return sum
 	}
 

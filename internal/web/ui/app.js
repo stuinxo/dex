@@ -856,6 +856,7 @@
             if (parsed.port) { fPort.value = parsed.port; }
             if (parsed.uuid) { fUUID.value = parsed.uuid; }
             if (parsed.tls_sni) { fSNI.value = parsed.tls_sni; }
+            fWSHost.value = parsed.ws_host || "";
             if (parsed.path) { fPath.value = parsed.path; }
             if (parsed.reality_pubkey) { fPBK.value = parsed.reality_pubkey; }
             if (parsed.reality_shortid) { fSID.value = parsed.reality_shortid; }
@@ -893,6 +894,7 @@
       var fPort = addField("端口", make("input"), row2); fPort.type = "number"; fPort.value = node.port || 443;
       var fUUID = addField("UUID", make("input")); fUUID.value = node.uuid || "";
       var fSNI = addField("TLS SNI (留空同地址)", make("input")); fSNI.value = node.tls_sni || "";
+      var fWSHost = addField("WebSocket Host (留空同 SNI)", make("input")); fWSHost.value = node.ws_host || "";
       var fPath = addField("Path (XHTTP / WS)", make("input")); fPath.value = node.path || "";
       var fPBK = addField("Reality PublicKey", make("input")); fPBK.value = node.reality_pubkey || "";
       var fSID = addField("Reality ShortID", make("input")); fSID.value = node.reality_shortid || "";
@@ -903,6 +905,7 @@
         var p = fProto.value;
         fUUID.parentElement.classList.toggle("hidden", p === "socks5");
         fSNI.parentElement.classList.toggle("hidden", p === "vmess-tcp" || p === "socks5");
+        fWSHost.parentElement.classList.toggle("hidden", p !== "vless-ws" && p !== "vmess-ws");
         fPath.parentElement.classList.toggle("hidden", p !== "vless-xhttp" && p !== "vless-ws" && p !== "vmess-ws");
         fPBK.parentElement.classList.toggle("hidden", p !== "vless-reality");
         fSID.parentElement.classList.toggle("hidden", p !== "vless-reality");
@@ -919,10 +922,12 @@
           id: node.id,
           name: fName.value.trim() || fAddr.value.trim(),
           protocol: fProto.value,
+          xhttp_single_connection: fProto.value === "vless-xhttp" && !!node.xhttp_single_connection,
           address: fAddr.value.trim(),
           port: Number(fPort.value || 443),
           uuid: fUUID.value.trim(),
           tls_sni: fSNI.value.trim(),
+          ws_host: (fProto.value === "vless-ws" || fProto.value === "vmess-ws") ? fWSHost.value.trim() : "",
           path: fPath.value.trim(),
           reality_pubkey: fPBK.value.trim(),
           reality_shortid: fSID.value.trim(),

@@ -94,6 +94,10 @@ func buildClientOutbound(tag string, n state.OutboundNode, mark int) map[string]
 		port = 443
 	}
 	sni := n.EffectiveSNI()
+	wsHost := strings.TrimSpace(n.WSHost)
+	if wsHost == "" {
+		wsHost = sni
+	}
 
 	switch n.Protocol {
 	case "vless-reality":
@@ -149,7 +153,7 @@ func buildClientOutbound(tag string, n state.OutboundNode, mark int) map[string]
 				"wsSettings": map[string]any{
 					"path": NormalizePath(n.Path, n.UUID),
 					"headers": map[string]string{
-						"Host": sni,
+						"Host": wsHost,
 					},
 				},
 				"sockopt": sockopt,
@@ -180,7 +184,7 @@ func buildClientOutbound(tag string, n state.OutboundNode, mark int) map[string]
 				"wsSettings": map[string]any{
 					"path": NormalizePath(n.Path, n.UUID),
 					"headers": map[string]string{
-						"Host": sni,
+						"Host": wsHost,
 					},
 				},
 				"sockopt": sockopt,
@@ -228,6 +232,17 @@ func buildClientOutbound(tag string, n state.OutboundNode, mark int) map[string]
 			},
 		}
 	default: // vless-xhttp
+		xhttp := map[string]any{
+			"path": NormalizePath(n.Path, n.UUID),
+			"mode": "packet-up",
+		}
+		if n.XHTTPSingleConnection {
+			xhttp["xmux"] = map[string]any{
+				"maxConnections":   1,
+				"hMaxRequestTimes": "600-900",
+				"hMaxReusableSecs": "1800-3000",
+			}
+		}
 		return map[string]any{
 			"tag":      tag,
 			"protocol": "vless",
@@ -249,11 +264,8 @@ func buildClientOutbound(tag string, n state.OutboundNode, mark int) map[string]
 					"alpn":          []string{"h2"},
 					"allowInsecure": false,
 				},
-				"xhttpSettings": map[string]any{
-					"path": NormalizePath(n.Path, n.UUID),
-					"mode": "packet-up",
-				},
-				"sockopt": sockopt,
+				"xhttpSettings": xhttp,
+				"sockopt":       sockopt,
 			},
 		}
 	}

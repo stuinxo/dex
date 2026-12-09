@@ -264,6 +264,8 @@ func cmdNode(store *state.Store, exec reconcile.SystemExecutor, args []string, s
 		port := fs.Int("port", 443, "server port")
 		uuid := fs.String("uuid", "", "UUID")
 		sni := fs.String("sni", "", "TLS SNI")
+		wsHost := fs.String("ws-host", "", "WebSocket Host (defaults to SNI)")
+		single := fs.Bool("xhttp-single-connection", false, "reuse one XHTTP transport connection")
 		path := fs.String("path", "", "WS/XHTTP path")
 		pbk := fs.String("pbk", "", "Reality public key")
 		sid := fs.String("sid", "", "Reality shortId")
@@ -311,6 +313,12 @@ func cmdNode(store *state.Store, exec reconcile.SystemExecutor, args []string, s
 		}
 		if setFlags["sni"] {
 			node.TLSSNI = *sni
+		}
+		if setFlags["ws-host"] {
+			node.WSHost = strings.TrimSpace(*wsHost)
+		}
+		if setFlags["xhttp-single-connection"] {
+			node.XHTTPSingleConnection = *single
 		}
 		if setFlags["path"] {
 			node.Path = *path
@@ -369,6 +377,8 @@ func cmdNode(store *state.Store, exec reconcile.SystemExecutor, args []string, s
 		port := fs.Int("port", 0, "server port")
 		uuid := fs.String("uuid", "", "UUID")
 		sni := fs.String("sni", "", "TLS SNI")
+		wsHost := fs.String("ws-host", "", "WebSocket Host (defaults to SNI)")
+		single := fs.Bool("xhttp-single-connection", false, "reuse one XHTTP transport connection")
 		path := fs.String("path", "", "WS/XHTTP path")
 		pbk := fs.String("pbk", "", "Reality public key")
 		sid := fs.String("sid", "", "Reality shortId")
@@ -392,6 +402,12 @@ func cmdNode(store *state.Store, exec reconcile.SystemExecutor, args []string, s
 			}
 			if setFlags["proto"] {
 				target.Protocol = *proto
+				if target.Protocol != "vless-xhttp" {
+					target.XHTTPSingleConnection = false
+				}
+				if target.Protocol != "vless-ws" && target.Protocol != "vmess-ws" {
+					target.WSHost = ""
+				}
 			}
 			if setFlags["address"] {
 				target.Address = *addr
@@ -404,6 +420,12 @@ func cmdNode(store *state.Store, exec reconcile.SystemExecutor, args []string, s
 			}
 			if setFlags["sni"] {
 				target.TLSSNI = *sni
+			}
+			if setFlags["ws-host"] {
+				target.WSHost = strings.TrimSpace(*wsHost)
+			}
+			if setFlags["xhttp-single-connection"] {
+				target.XHTTPSingleConnection = *single
 			}
 			if setFlags["path"] {
 				target.Path = *path

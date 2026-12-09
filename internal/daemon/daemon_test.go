@@ -848,3 +848,52 @@ func TestFormatProbeError(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeNodesConcurrentCancelledQueue(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	nodes := make([]state.OutboundNode, 1000)
+	for i := range nodes {
+		nodes[i].ID = strconv.Itoa(i)
+	}
+	var calls atomic.Int32
+	results := ProbeNodesConcurrent(ctx, nodes, 6, func(context.Context, state.OutboundNode) ProbeNodeResult {
+		calls.Add(1)
+		return ProbeNodeResult{Healthy: true}
+	})
+	if calls.Load() != 0 {
+		t.Fatalf("cancelled batch launched %d probes", calls.Load())
+	}
+	for i, r := range results {
+		if r.NodeID != nodes[i].ID || r.Healthy || r.Error != "已取消" {
+			t.Fatalf("invalid cancelled result: %+v", r)
+		}
+	}
+}
+
+func TestProbeSOCKS5HonorsNodeTimeout(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			defer conn.Close()
+			<-done
+		}
+	}()
+	host, portText, _ := net.SplitHostPort(listener.Addr().String())
+	port, _ := strconv.Atoi(portText)
+	start := time.Now()
+	result := ProbeNodeHealth(context.Background(), state.OutboundNode{ID: "silent", Protocol: "socks5", Address: host, Port: port}, 50*time.Millisecond, false)
+	if result.Healthy || result.Error != "超时" {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("50ms probe took %v", elapsed)
+	}
+}

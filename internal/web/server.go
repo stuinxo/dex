@@ -61,7 +61,7 @@ type Server struct {
 	ProbeSocks5Fn       func(ctx context.Context, host string, port int, user, pass string, testURLs []string) (*socks5out.ProbeResult, error)
 	UpdateRulesFn       func(ctx context.Context, includeAds bool, w io.Writer) error
 	UpdateComponentsFn  func(ctx context.Context, component, ver string, w io.Writer) error
-	ReloadCertFn        func(ctx context.Context)
+	ReloadCertFn        func(ctx context.Context) error
 	CertReloadCmd       string
 	CertRunner          cert.ACMERunner
 	ClientDoHUpstreams  []string

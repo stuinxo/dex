@@ -146,7 +146,7 @@ func TestCertSyncStateErrorsAndExternalCertAtomicRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, _, err = ImportCertAndSync(context.Background(), store, exec, opts, impCert, impKey, true, false, nil, func(context.Context) {})
+	_, _, _, err = ImportCertAndSync(context.Background(), store, exec, opts, impCert, impKey, true, false, nil, func(context.Context) error { return nil })
 	if !errors.Is(err, ErrCertStateSync) || !errors.Is(err, ErrManualModificationDetected) {
 		t.Fatalf("expected wrapped ErrCertStateSync + ErrManualModificationDetected, got %v", err)
 	}
@@ -162,7 +162,7 @@ func TestCertSyncStateErrorsAndExternalCertAtomicRollback(t *testing.T) {
 	if err := os.WriteFile(nginxDisk, origNginx, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, _, pathsChanged, err := ImportCertAndSync(context.Background(), store, exec, opts, impCert, impKey, true, false, nil, func(context.Context) {})
+	_, _, pathsChanged, err := ImportCertAndSync(context.Background(), store, exec, opts, impCert, impKey, true, false, nil, func(context.Context) error { return nil })
 	if err != nil {
 		t.Fatalf("retry ImportCertAndSync failed: %v", err)
 	}

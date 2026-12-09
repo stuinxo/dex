@@ -203,6 +203,10 @@ func BuildNodeURI(n state.OutboundNode) string {
 		label = fmt.Sprintf("%s:%d", host, port)
 	}
 	sni := n.EffectiveSNI()
+	wsHost := strings.TrimSpace(n.WSHost)
+	if wsHost == "" {
+		wsHost = sni
+	}
 
 	switch n.Protocol {
 	case "vless-xhttp":
@@ -214,7 +218,7 @@ func BuildNodeURI(n state.OutboundNode) string {
 		path := NormalizePath(n.Path, n.UUID)
 		return fmt.Sprintf("vless://%s@%s:%d?encryption=none&security=tls&type=ws&host=%s&sni=%s&path=%s#%s",
 			url.PathEscape(n.UUID), host, port,
-			url.QueryEscape(sni), url.QueryEscape(sni), url.QueryEscape(path), url.PathEscape(label))
+			url.QueryEscape(wsHost), url.QueryEscape(sni), url.QueryEscape(path), url.PathEscape(label))
 	case "vless-reality":
 		return fmt.Sprintf("vless://%s@%s:%d?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp#%s",
 			url.PathEscape(n.UUID), host, port,
@@ -231,7 +235,7 @@ func BuildNodeURI(n state.OutboundNode) string {
 			"scy":  "auto",
 			"net":  "ws",
 			"type": "none",
-			"host": sni,
+			"host": wsHost,
 			"path": path,
 			"tls":  "tls",
 			"sni":  sni,
@@ -565,14 +569,20 @@ func ParseNodeURI(raw string) (state.OutboundNode, error) {
 		}
 		port := 443
 		switch pv := m["port"].(type) {
+		case nil:
 		case float64:
-			if int(pv) > 0 {
-				port = int(pv)
+			if pv != float64(int(pv)) || pv < 1 || pv > 65535 {
+				return state.OutboundNode{}, errors.New("invalid vmess port")
 			}
+			port = int(pv)
 		case string:
-			if p, err := strconv.Atoi(strings.TrimSpace(pv)); err == nil && p > 0 {
-				port = p
+			p, err := strconv.Atoi(strings.TrimSpace(pv))
+			if err != nil || p < 1 || p > 65535 {
+				return state.OutboundNode{}, errors.New("invalid vmess port")
 			}
+			port = p
+		default:
+			return state.OutboundNode{}, errors.New("invalid vmess port")
 		}
 		netType := strings.ToLower(strField("net"))
 		proto := "vmess-tcp"
@@ -580,6 +590,20 @@ func ParseNodeURI(raw string) (state.OutboundNode, error) {
 			proto = "vmess-ws"
 		} else if netType != "" && netType != "tcp" {
 			return state.OutboundNode{}, fmt.Errorf("unsupported vmess net %q", netType)
+		}
+		if value, specified := m["tls"]; specified {
+			tlsMode, ok := value.(string)
+			if !ok {
+				return state.OutboundNode{}, errors.New("invalid vmess tls field")
+			}
+			tlsMode = strings.ToLower(strings.TrimSpace(tlsMode))
+			if (proto == "vmess-ws" && tlsMode != "tls") || (proto == "vmess-tcp" && tlsMode != "" && tlsMode != "none") {
+				return state.OutboundNode{}, errors.New("unsupported VMess transport/TLS combination")
+			}
+		}
+		wsHost := ""
+		if proto == "vmess-ws" {
+			wsHost = strField("host")
 		}
 		name := strField("ps")
 		if name == "" {
@@ -601,6 +625,7 @@ func ParseNodeURI(raw string) (state.OutboundNode, error) {
 			Port:     port,
 			UUID:     uuid,
 			TLSSNI:   sni,
+			WSHost:   wsHost,
 			Path:     path,
 		}, nil
 	}
@@ -638,6 +663,9 @@ func ParseNodeURI(raw string) (state.OutboundNode, error) {
 		}
 		q := u.Query()
 		sec := strings.ToLower(strings.TrimSpace(q.Get("security")))
+		if sec != "" && sec != "tls" && sec != "reality" {
+			return state.OutboundNode{}, errors.New("unsupported VLESS security; TLS or Reality required")
+		}
 		netType := strings.ToLower(strings.TrimSpace(q.Get("type")))
 		sni := strings.TrimSpace(q.Get("sni"))
 		if sni == "" {
@@ -651,6 +679,12 @@ func ParseNodeURI(raw string) (state.OutboundNode, error) {
 		var proto string
 		switch {
 		case sec == "reality":
+			if netType != "" && netType != "tcp" && netType != "raw" {
+				return state.OutboundNode{}, errors.New("Reality requires TCP transport")
+			}
+			if flow := q.Get("flow"); flow != "" && flow != "xtls-rprx-vision" {
+				return state.OutboundNode{}, errors.New("unsupported Reality flow")
+			}
 			proto = "vless-reality"
 			pbk := strings.TrimSpace(q.Get("pbk"))
 			if pbk == "" {
@@ -674,6 +708,10 @@ func ParseNodeURI(raw string) (state.OutboundNode, error) {
 		default:
 			return state.OutboundNode{}, fmt.Errorf("unsupported vless transport %q", netType)
 		}
+		wsHost := ""
+		if proto == "vless-ws" {
+			wsHost = strings.TrimSpace(q.Get("host"))
+		}
 		return state.OutboundNode{
 			ID:       genID,
 			Name:     label,
@@ -682,6 +720,7 @@ func ParseNodeURI(raw string) (state.OutboundNode, error) {
 			Port:     port,
 			UUID:     uuid,
 			TLSSNI:   sni,
+			WSHost:   wsHost,
 			Path:     path,
 		}, nil
 

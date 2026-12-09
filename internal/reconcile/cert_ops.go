@@ -14,39 +14,57 @@ import (
 )
 
 // ReloadCertConsumers reloads or restarts active TLS consumers (nginx, dex-xray, and optionally dex-daemon).
-func ReloadCertConsumers(ctx context.Context, exec SystemExecutor, includeDaemon bool, stdout io.Writer) {
+func ReloadCertConsumers(ctx context.Context, exec SystemExecutor, includeDaemon bool, stdout io.Writer) error {
 	if exec == nil {
-		return
+		return nil
 	}
 	initSys := exec.DetectInitSystem()
 	var reloaded []string
+	var errs []error
 	if exec.ServiceIsActive(ctx, initSys, "nginx") {
-		if err := exec.ServiceReload(ctx, initSys, "nginx"); err != nil {
-			_ = exec.ServiceRestart(ctx, initSys, "nginx")
+		err := exec.ServiceReload(ctx, initSys, "nginx")
+		if err != nil {
+			if restartErr := exec.ServiceRestart(ctx, initSys, "nginx"); restartErr != nil {
+				errs = append(errs, fmt.Errorf("nginx: %w", errors.Join(err, restartErr)))
+			} else {
+				reloaded = append(reloaded, "nginx")
+			}
+		} else {
+			reloaded = append(reloaded, "nginx")
 		}
-		reloaded = append(reloaded, "nginx")
 	}
-	if exec.ServiceIsActive(ctx, initSys, "dex-xray") {
-		_ = exec.ServiceRestart(ctx, initSys, "dex-xray")
-		reloaded = append(reloaded, "dex-xray")
+	for _, name := range []string{"dex-xray", "dex-daemon"} {
+		if name == "dex-daemon" && !includeDaemon {
+			continue
+		}
+		if !exec.ServiceIsActive(ctx, initSys, name) {
+			continue
+		}
+		if err := exec.ServiceRestart(ctx, initSys, name); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		} else {
+			reloaded = append(reloaded, name)
+		}
 	}
 	if stdout != nil && len(reloaded) > 0 {
 		fmt.Fprintf(stdout, "Reloaded TLS consumers: %s\n", strings.Join(reloaded, ", "))
 	}
-	if includeDaemon && exec.ServiceIsActive(ctx, initSys, "dex-daemon") {
-		_ = exec.ServiceRestart(ctx, initSys, "dex-daemon")
-		if stdout != nil {
-			fmt.Fprintln(stdout, "Reloaded TLS consumers: dex-daemon")
-		}
-	}
+	return errors.Join(errs...)
 }
 
-func runCertReload(ctx context.Context, exec SystemExecutor, includeDaemon bool, stdout io.Writer, reloadFn func(context.Context)) {
+var ErrCertReload = errors.New("certificate is ready but TLS consumer reload failed; retry 'dex cert reload'")
+
+func runCertReload(ctx context.Context, exec SystemExecutor, includeDaemon bool, stdout io.Writer, reloadFn func(context.Context) error) error {
+	var err error
 	if reloadFn != nil {
-		reloadFn(ctx)
-		return
+		err = reloadFn(ctx)
+	} else {
+		err = ReloadCertConsumers(ctx, exec, includeDaemon, stdout)
 	}
-	ReloadCertConsumers(ctx, exec, includeDaemon, stdout)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrCertReload, err)
+	}
+	return nil
 }
 
 // CleanupTProxyPolicyRoutes removes dex fwmark 0x9 policy routing rules and flushes table 220 across IPv4/IPv6.
@@ -86,7 +104,7 @@ type IssueACMEParams struct {
 	ReloadCmd     string
 	IncludeDaemon bool
 	LogOut        io.Writer
-	ReloadFn      func(context.Context) // optional override invoked once instead of default ReloadCertConsumers
+	ReloadFn      func(context.Context) error // optional override invoked once instead of default ReloadCertConsumers
 }
 
 // ErrCertStateSync identifies a failure to read, update, or apply certificate state.
@@ -220,7 +238,9 @@ func IssueACMEAndSync(
 			return nil, "", err
 		}
 	}
-	runCertReload(ctx, exec, p.IncludeDaemon, p.LogOut, p.ReloadFn)
+	if err := runCertReload(ctx, exec, p.IncludeDaemon, p.LogOut, p.ReloadFn); err != nil {
+		return nil, "", err
+	}
 	return rep, dom, nil
 }
 
@@ -235,7 +255,7 @@ func ImportCertAndSync(
 	allowSelfSigned bool,
 	includeDaemon bool,
 	logOut io.Writer,
-	reloadFn func(context.Context),
+	reloadFn func(context.Context) error,
 ) (*cert.CertReport, bool, bool, error) {
 	st, stErr := loadCertSyncState(store)
 	if stErr != nil {
@@ -263,7 +283,9 @@ func ImportCertAndSync(
 		}
 	}
 	if changed || pathsChanged {
-		runCertReload(ctx, exec, includeDaemon, logOut, reloadFn)
+		if err := runCertReload(ctx, exec, includeDaemon, logOut, reloadFn); err != nil {
+			return nil, false, false, err
+		}
 	}
 	return rep, changed, pathsChanged, nil
 }
@@ -279,7 +301,7 @@ func SelfSignCertAndSync(
 	force bool,
 	includeDaemon bool,
 	logOut io.Writer,
-	reloadFn func(context.Context),
+	reloadFn func(context.Context) error,
 ) (*cert.CertReport, bool, bool, error) {
 	st, stErr := loadCertSyncState(store)
 	if stErr != nil {
@@ -319,7 +341,9 @@ func SelfSignCertAndSync(
 		}
 	}
 	if certChanged || hadCustomExternal {
-		runCertReload(ctx, exec, includeDaemon, logOut, reloadFn)
+		if err := runCertReload(ctx, exec, includeDaemon, logOut, reloadFn); err != nil {
+			return nil, false, false, err
+		}
 	}
 	cb, _ := os.ReadFile(store.DefaultCert())
 	kb, _ := os.ReadFile(store.DefaultKey())

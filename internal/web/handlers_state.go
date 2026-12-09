@@ -33,8 +33,14 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, _ *session
 	initSys := s.Exec.DetectInitSystem()
 	wgUnit := render.WireGuardUnitName(initSys)
 	plan := render.ComputeServicePlan(st)
+	checked := make(map[string]bool)
 	checkSvc := func(unit string) bool {
-		return s.Exec.ServiceIsActive(r.Context(), initSys, unit)
+		if active, ok := checked[unit]; ok {
+			return active
+		}
+		active := s.Exec.ServiceIsActive(r.Context(), initSys, unit)
+		checked[unit] = active
+		return active
 	}
 	svcs := map[string]bool{
 		"dex-daemon": checkSvc("dex-daemon"),

@@ -12,18 +12,18 @@ import (
 	"github.com/stuinxo/dex/internal/reconcile"
 )
 
-func (s *Server) certReloadHook() func(context.Context) {
+func (s *Server) certReloadHook() func(context.Context) error {
 	if s.ReloadCertFn != nil {
 		return s.ReloadCertFn
 	}
-	return func(context.Context) {}
+	return func(ctx context.Context) error { return reconcile.ReloadCertConsumers(ctx, s.Exec, false, nil) }
 }
 
 func writeCertWorkflowError(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
 	if errors.Is(err, reconcile.ErrManualModificationDetected) {
 		status = http.StatusConflict
-	} else if errors.Is(err, reconcile.ErrCertStateSync) {
+	} else if errors.Is(err, reconcile.ErrCertStateSync) || errors.Is(err, reconcile.ErrCertReload) {
 		status = http.StatusInternalServerError
 	}
 	writeJSONError(w, status, err.Error())

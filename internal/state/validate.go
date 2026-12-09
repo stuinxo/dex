@@ -733,6 +733,28 @@ func validateServerExits(s *State) error {
 }
 
 func validateOutboundProtocol(kind, name string, n OutboundNode, checkCredControl bool) error {
+	if n.WSHost != "" {
+		if n.Protocol != "vless-ws" && n.Protocol != "vmess-ws" {
+			return fmt.Errorf("%s %q: ws_host requires WebSocket", kind, name)
+		}
+		host := strings.TrimSpace(n.WSHost)
+		if hasControlChar(n.WSHost) {
+			return fmt.Errorf("%s %q: invalid ws_host", kind, name)
+		}
+		if h, p, err := net.SplitHostPort(host); err == nil {
+			port, err := strconv.Atoi(p)
+			if err != nil || port < 1 || port > 65535 {
+				return fmt.Errorf("%s %q: invalid ws_host port", kind, name)
+			}
+			host = h
+		}
+		if !IsValidAddress(host) {
+			return fmt.Errorf("%s %q: invalid ws_host", kind, name)
+		}
+	}
+	if n.XHTTPSingleConnection && n.Protocol != "vless-xhttp" {
+		return fmt.Errorf("%s %q: xhttp_single_connection requires vless-xhttp", kind, name)
+	}
 	switch n.Protocol {
 	case "vless-xhttp", "vless-ws", "vmess-ws", "vmess-tcp":
 		if !uuidRe.MatchString(n.UUID) {

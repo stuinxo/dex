@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/stuinxo/dex/internal/reconcile"
@@ -63,44 +64,64 @@ func (r *Runner) RunLoops(ctx context.Context) {
 	defer failoverTicker.Stop()
 	defer ddnsTicker.Stop()
 
+	r.runLoops(ctx, failoverTicker.C, ddnsTicker.C)
+}
+
+func (r *Runner) runLoops(ctx context.Context, failoverTicks, ddnsTicks <-chan time.Time) {
 	r.Hub.Log("INFO", "daemon", "background loops started (failover=30s, ddns=60s)")
+	var workers sync.WaitGroup
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ddnsTicks:
+				r.runDDNSTick(ctx)
+			}
+		}
+	}()
+	defer workers.Wait()
 	for {
 		select {
 		case <-ctx.Done():
 			r.Hub.Log("INFO", "daemon", "background loops stopping")
 			return
-		case <-failoverTicker.C:
+		case <-failoverTicks:
 			r.runFailoverTick(ctx)
-		case <-ddnsTicker.C:
-			st, err := r.Store.Load()
-			if err != nil || st.Role != state.RoleClient || !st.Client.DDNS.Enabled {
-				continue
-			}
-			res, err := r.DDNS.SyncOnceWithEmail(ctx, st.Client.DDNS.Domain, st.Client.DDNS.CFToken, st.Client.DDNS.CFEmail, st.Client.DDNS.EnableIPv6, false)
-			if err != nil {
-				r.Hub.Log("WARN", "ddns", fmt.Sprintf("sync failed: %v", err))
-				if st.System.Notify.Enabled && st.System.Notify.NotifyDDNS && !r.ddnsFailAlerted {
-					r.ddnsFailAlerted = true
-					_ = r.Notifier.Send(ctx, st.System.Notify, AlertEvent{
-						Event:    "ddns_failed",
-						Severity: "warn",
-						Host:     defaultEventHost(st),
-						Title:    "DEX DDNS Sync Failed",
-						Message:  fmt.Sprintf("domain=%s error=%v", st.Client.DDNS.Domain, err),
-					})
-				}
-			} else {
-				r.ddnsFailAlerted = false
-				if (res.Updated4 || res.Updated6) && st.System.Notify.Enabled && st.System.Notify.NotifyDDNS {
-					_ = r.Notifier.Send(ctx, st.System.Notify, AlertEvent{
-						Event:    "ddns_updated",
-						Severity: "info",
-						Host:     defaultEventHost(st),
-						Title:    "DEX DDNS Updated",
-						Message:  fmt.Sprintf("domain=%s ipv4=%s ipv6=%s", res.Domain, res.IPv4, res.IPv6),
-					})
-				}
-			}
+		}
+	}
+}
+
+func (r *Runner) runDDNSTick(ctx context.Context) {
+	st, err := r.Store.Load()
+	if err != nil || st.Role != state.RoleClient || !st.Client.DDNS.Enabled {
+		return
+	}
+	res, err := r.DDNS.SyncOnceWithEmail(ctx, st.Client.DDNS.Domain, st.Client.DDNS.CFToken, st.Client.DDNS.CFEmail, st.Client.DDNS.EnableIPv6, false)
+	if err != nil {
+		r.Hub.Log("WARN", "ddns", fmt.Sprintf("sync failed: %v", err))
+		if st.System.Notify.Enabled && st.System.Notify.NotifyDDNS && !r.ddnsFailAlerted {
+			r.ddnsFailAlerted = true
+			_ = r.Notifier.Send(ctx, st.System.Notify, AlertEvent{
+				Event:    "ddns_failed",
+				Severity: "warn",
+				Host:     defaultEventHost(st),
+				Title:    "DEX DDNS Sync Failed",
+				Message:  fmt.Sprintf("domain=%s error=%v", st.Client.DDNS.Domain, err),
+			})
+		}
+	} else {
+		r.ddnsFailAlerted = false
+		if (res.Updated4 || res.Updated6) && st.System.Notify.Enabled && st.System.Notify.NotifyDDNS {
+			_ = r.Notifier.Send(ctx, st.System.Notify, AlertEvent{
+				Event:    "ddns_updated",
+				Severity: "info",
+				Host:     defaultEventHost(st),
+				Title:    "DEX DDNS Updated",
+				Message:  fmt.Sprintf("domain=%s ipv4=%s ipv6=%s", res.Domain, res.IPv4, res.IPv6),
+			})
 		}
 	}
 }

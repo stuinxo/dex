@@ -135,7 +135,10 @@ func cmdCertWithOpts(store *state.Store, exec reconcile.SystemExecutor, applyOpt
 		fmt.Fprintf(stdout, "Certificate issued for %s (expires %s)\n", strings.Join(rep.SANs, ", "), rep.NotAfter.Format("2006-01-02"))
 		return 0
 	case "reload":
-		reconcile.ReloadCertConsumers(context.Background(), exec, true, stdout)
+		if err := reconcile.ReloadCertConsumers(context.Background(), exec, true, stdout); err != nil {
+			fmt.Fprintf(stderr, "cert reload failed: %v\n", err)
+			return 1
+		}
 		return 0
 	default:
 		fmt.Fprintf(stderr, "unknown cert subcommand %q\n", sub)
@@ -283,8 +286,8 @@ func cmdDaemon(store *state.Store, exec reconcile.SystemExecutor, args []string,
 	webSrv.UpdateComponentsFn = func(ctx context.Context, component, ver string, w io.Writer) error {
 		return update.UpdateComponents(ctx, store, exec, update.OpsConfig{SkipDaemonRestart: true}, component, ver, w)
 	}
-	webSrv.ReloadCertFn = func(ctx context.Context) {
-		reconcile.ReloadCertConsumers(ctx, exec, false, nil)
+	webSrv.ReloadCertFn = func(ctx context.Context) error {
+		return reconcile.ReloadCertConsumers(ctx, exec, false, nil)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

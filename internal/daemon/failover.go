@@ -34,6 +34,8 @@ func ProbeNodeHealth(ctx context.Context, n state.OutboundNode, timeout time.Dur
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	port := n.Port
 	if port <= 0 {
 		port = 443
@@ -92,6 +94,9 @@ func ProbeNodeHealth(ctx context.Context, n state.OutboundNode, timeout time.Dur
 			if err != nil {
 				tr.CloseIdleConnections()
 				return ProbeNodeResult{NodeID: n.ID, Healthy: false, Error: FormatProbeError(err)}
+			}
+			if (n.Protocol == "vless-ws" || n.Protocol == "vmess-ws") && strings.TrimSpace(n.WSHost) != "" {
+				req.Host = strings.TrimSpace(n.WSHost)
 			}
 			resp, err := client.Do(req)
 			tr.CloseIdleConnections()
@@ -206,6 +211,10 @@ func ProbeNodesConcurrent(ctx context.Context, nodes []state.OutboundNode, maxCo
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
+				if err := ctx.Err(); err != nil {
+					results[idx] = ProbeNodeResult{NodeID: nodes[idx].ID, Error: FormatProbeError(err)}
+					continue
+				}
 				results[idx] = fn(ctx, nodes[idx])
 			}
 		}()

@@ -26,7 +26,7 @@ type ProbeResult struct {
 
 // DialSOCKS5 establishes a TCP connection via a SOCKS5 proxy (RFC 1928 / RFC 1929)
 // using remote hostname resolution (ATYP 0x03) unless target is an IP literal.
-func DialSOCKS5(ctx context.Context, proxyAddr, user, pass, targetAddr string) (net.Conn, error) {
+func DialSOCKS5(ctx context.Context, proxyAddr, user, pass, targetAddr string) (result net.Conn, retErr error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", proxyAddr)
 	if err != nil {
@@ -38,7 +38,20 @@ func DialSOCKS5(ctx context.Context, proxyAddr, user, pass, targetAddr string) (
 		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	}
 	success := false
+	cancelled := make(chan struct{})
+	stopCancellation := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+		close(cancelled)
+	})
 	defer func() {
+		if !stopCancellation() {
+			<-cancelled
+		}
+		if err := ctx.Err(); err != nil {
+			success = false
+			result = nil
+			retErr = err
+		}
 		if !success {
 			_ = conn.Close()
 		} else {
