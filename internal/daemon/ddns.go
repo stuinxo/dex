@@ -119,7 +119,6 @@ func probeSingleHTTPTarget(ctx context.Context, client *http.Client, rawURL stri
 	if err != nil {
 		return ConnectivityCheck{Target: host, Error: FormatProbeError(err), LatencyMS: lat}
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 	ok := resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent ||
 		(allow3xx && resp.StatusCode >= 300 && resp.StatusCode < 400)
@@ -132,6 +131,9 @@ func probeSingleHTTPTarget(ctx context.Context, client *http.Client, rawURL stri
 func probeHTTPTargets(ctx context.Context, client *http.Client, urls []string, allow3xx bool) ConnectivityCheck {
 	var last ConnectivityCheck
 	for _, u := range urls {
+		if ctx.Err() != nil {
+			return ConnectivityCheck{Error: FormatProbeError(ctx.Err())}
+		}
 		res := probeSingleHTTPTarget(ctx, client, u, allow3xx)
 		if res.OK {
 			return res
@@ -204,17 +206,21 @@ func ProbeConnectivity(ctx context.Context) (cn ConnectivityCheck, global Connec
 
 // ProbeConnectivityWithClients runs domestic and global domain-based connectivity checks in parallel.
 func ProbeConnectivityWithClients(ctx context.Context, cDirect, cGlobal *http.Client, cnURLs, globalURLs []string) (cn ConnectivityCheck, global ConnectivityCheck) {
-	cDirect.Timeout = 6 * time.Second
-	cGlobal.Timeout = 6 * time.Second
+	direct, globalClient := *cDirect, *cGlobal
+	for _, c := range []*http.Client{&direct, &globalClient} {
+		if c.Timeout <= 0 || c.Timeout > 6*time.Second {
+			c.Timeout = 6 * time.Second
+		}
+	}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		cn = probeHTTPTargets(ctx, cDirect, cnURLs, true)
+		cn = probeHTTPTargets(ctx, &direct, cnURLs, true)
 	}()
 	go func() {
 		defer wg.Done()
-		global = probeAllHTTPTargets(ctx, cGlobal, globalURLs, false)
+		global = probeAllHTTPTargets(ctx, &globalClient, globalURLs, false)
 	}()
 	wg.Wait()
 	return cn, global

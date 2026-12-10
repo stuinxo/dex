@@ -112,7 +112,6 @@ func ProbeNodeHealth(ctx context.Context, n state.OutboundNode, timeout time.Dur
 				lat := time.Since(start).Milliseconds()
 				return ProbeNodeResult{NodeID: n.ID, Healthy: false, LatencyMS: lat, Error: FormatProbeError(err)}
 			}
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 			lat := time.Since(start).Milliseconds()
 			healthy := resp.StatusCode == 200 || resp.StatusCode == 204 ||
@@ -251,19 +250,35 @@ func DefaultEgressProbeWithClient(ctx context.Context, client *http.Client, targ
 	if client == nil {
 		client = newEgressProbeHTTPClient(4 * time.Second)
 	}
-	for _, u := range targets {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if err != nil {
-			continue
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			continue
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-		if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent {
+	if len(targets) < 2 {
+		return probeHTTPTargets(ctx, client, targets, false).OK
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// Give the primary a head start, then allow one fallback worker.
+	results := make(chan bool, 2)
+	go func() { results <- probeSingleHTTPTarget(ctx, client, targets[0], false).OK }()
+	timer := time.NewTimer(250 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case ok := <-results:
+		if ok {
 			return true
+		}
+		return probeHTTPTargets(ctx, client, targets[1:], false).OK
+	case <-timer.C:
+	}
+	go func() { results <- probeHTTPTargets(ctx, client, targets[1:], false).OK }()
+	for range 2 {
+		select {
+		case <-ctx.Done():
+			return false
+		case ok := <-results:
+			if ok {
+				return true
+			}
 		}
 	}
 	return false
@@ -326,7 +341,7 @@ func (f *FailoverController) probeNodeTracked(ctx context.Context, n state.Outbo
 	if res.NodeID == "" {
 		res.NodeID = n.ID
 	}
-	if f.Metrics != nil {
+	if f.Metrics != nil && ctx.Err() == nil {
 		f.Metrics.Record(res)
 	}
 	return res
@@ -373,6 +388,9 @@ func (f *FailoverController) Step(ctx context.Context, st *state.State) {
 		higher := st.Client.Nodes[:activeIdx]
 		higherRes := ProbeNodesConcurrent(ctx, higher, 6, f.probeNodeTracked)
 		for i, cand := range higher {
+			if ctx.Err() != nil {
+				return
+			}
 			if higherRes[i].Healthy {
 				f.recoverCounts[cand.ID]++
 				f.log("INFO", fmt.Sprintf("higher-priority node [%s] %s healthy (%d/%d)",
@@ -404,7 +422,11 @@ func (f *FailoverController) Step(ctx context.Context, st *state.State) {
 	}
 
 	// 2. Active egress health check
-	if f.ProbeEgress(ctx) {
+	egressOK := f.ProbeEgress(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	if egressOK {
 		if f.failCount > 0 {
 			f.log("INFO", fmt.Sprintf("active node [%s] %s egress recovered", active.ID, active.Name))
 		}
@@ -434,9 +456,23 @@ func (f *FailoverController) Step(ctx context.Context, st *state.State) {
 			end = len(backups)
 		}
 		batch := backups[start:end]
-		batchRes := ProbeNodesConcurrent(ctx, batch, failoverBatchSize, f.probeNodeTracked)
+		// Consume in priority order without blocking on slower, lower-ranked peers.
+		batchCtx, cancel := context.WithCancel(ctx)
+		ready := make([]chan ProbeNodeResult, len(batch))
+		var wg sync.WaitGroup
+		for i, n := range batch {
+			ready[i] = make(chan ProbeNodeResult, 1)
+			wg.Add(1)
+			go func() { defer wg.Done(); ready[i] <- f.probeNodeTracked(batchCtx, n) }()
+		}
 		for i, cand := range batch {
-			if !batchRes[i].Healthy {
+			res := <-ready[i]
+			if ctx.Err() != nil {
+				cancel()
+				wg.Wait()
+				return
+			}
+			if !res.Healthy {
 				f.log("WARN", fmt.Sprintf("backup node [%s] %s unreachable", cand.ID, cand.Name))
 				continue
 			}
@@ -444,6 +480,8 @@ func (f *FailoverController) Step(ctx context.Context, st *state.State) {
 				f.log("ERROR", fmt.Sprintf("failover switch to %s failed: %v", cand.ID, err))
 				continue
 			}
+			cancel()
+			wg.Wait()
 			msg := fmt.Sprintf("FAILOVER switched active node from [%s] %s to [%s] %s", active.ID, active.Name, cand.ID, cand.Name)
 			f.log("WARN", msg)
 			f.emitEvent(ctx, st, "failover", "warn", "DEX Node Failover", msg)
@@ -459,6 +497,11 @@ func (f *FailoverController) Step(ctx context.Context, st *state.State) {
 			}
 			return
 		}
+		cancel()
+		wg.Wait()
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	f.log("ERROR", "all backup nodes unreachable; retaining current active node")
 	if !f.allDownAlerted {
