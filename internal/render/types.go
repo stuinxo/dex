@@ -513,11 +513,37 @@ func BuildFWDURI(s *state.State, fwdKind, uuid string) string {
 	if host == "" {
 		host = "127.0.0.1"
 	}
+	connectHost := host
+	connectPort := port
+	if strings.EqualFold(strings.TrimSpace(fwdKind), "fwd0") &&
+		s.Client.RproxyC.Enabled &&
+		strings.TrimSpace(s.Client.RproxyC.TunnelAddress) != "" {
+		for _, m := range s.Client.RproxyC.Mappings {
+			if m.IntPort != port || m.ExtPort <= 0 {
+				continue
+			}
+			if !strings.Contains(strings.ToLower(m.Proto), "tcp") {
+				continue
+			}
+			intIP := strings.Trim(strings.TrimSpace(m.IntIP), "[]")
+			isLocal := strings.EqualFold(intIP, "localhost")
+			if !isLocal {
+				if ip, err := netip.ParseAddr(intIP); err == nil && ip.IsLoopback() {
+					isLocal = true
+				}
+			}
+			if isLocal {
+				connectHost = strings.TrimSpace(s.Client.RproxyC.TunnelAddress)
+				connectPort = m.ExtPort
+				break
+			}
+		}
+	}
 	return BuildNodeURI(state.OutboundNode{
-		Name:     fmt.Sprintf("%s-%s:%d", strings.ToLower(strings.TrimSpace(fwdKind)), host, port),
+		Name:     fmt.Sprintf("%s-%s:%d", strings.ToLower(strings.TrimSpace(fwdKind)), connectHost, connectPort),
 		Protocol: proto,
-		Address:  host,
-		Port:     port,
+		Address:  connectHost,
+		Port:     connectPort,
 		UUID:     uuid,
 		TLSSNI:   host,
 		Path:     path,

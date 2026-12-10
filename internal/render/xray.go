@@ -737,6 +737,12 @@ func RenderXray(s *state.State, opts RenderOptions) (data []byte, needed bool, e
 			rpsStream := map[string]any{
 				"network":  "tcp",
 				"security": rpsSec,
+				"sockopt": map[string]any{
+					"tcpFastOpen":          true,
+					"tcpNoDelay":           true,
+					"tcpKeepAliveInterval": 15,
+					"tcpKeepAliveIdle":     60,
+				},
 			}
 			if rpsSec == "tls" {
 				rpsStream["tlsSettings"] = map[string]any{
@@ -794,6 +800,12 @@ func RenderXray(s *state.State, opts RenderOptions) (data []byte, needed bool, e
 						"address": "127.0.0.1",
 						"port":    m.Port,
 						"network": m.Proto,
+					},
+					"streamSettings": map[string]any{
+						"sockopt": map[string]any{
+							"tcpFastOpen": true,
+							"tcpNoDelay":  true,
+						},
 					},
 				})
 				if uTrim := strings.TrimSpace(m.UUID); uTrim != "" {
@@ -1080,9 +1092,11 @@ func RenderXray(s *state.State, opts RenderOptions) (data []byte, needed bool, e
 				"network":  "tcp",
 				"security": rpcSec,
 				"sockopt": map[string]any{
-					"mark":        clientMark,
-					"tcpFastOpen": true,
-					"tcpNoDelay":  true,
+					"mark":                 clientMark,
+					"tcpFastOpen":          true,
+					"tcpNoDelay":           true,
+					"tcpKeepAliveInterval": 15,
+					"tcpKeepAliveIdle":     60,
 				},
 			}
 			if rpcSec == "tls" {

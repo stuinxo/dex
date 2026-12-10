@@ -279,37 +279,39 @@ func (s ServerConfig) EffectiveAntiAbuse() bool {
 // UpstreamExitProfile defines a chained outbound exit (e.g. transit VPS -> residential landing VPS)
 // supporting encrypted protocols (vless-reality, vless-xhttp, vless-ws, vmess-ws, vmess-tcp) or socks5.
 type UpstreamExitProfile struct {
-	Name           string   `json:"name"`
-	Enabled        bool     `json:"enabled"`
-	Protocol       string   `json:"protocol"` // vless-xhttp | vless-reality | vless-ws | vmess-ws | vmess-tcp | socks5
-	Address        string   `json:"address"`
-	Port           int      `json:"port"`
-	UUID           string   `json:"uuid,omitempty"`
-	TLSSNI         string   `json:"tls_sni,omitempty"`
-	Path           string   `json:"path,omitempty"`
-	RealityPubKey  string   `json:"reality_pubkey,omitempty"`
-	RealityShortID string   `json:"reality_shortid,omitempty"`
-	Username       string   `json:"username,omitempty"`
-	Password       string   `json:"password,omitempty"`
-	Domains        []string `json:"domains,omitempty"`
-	IPs            []string `json:"ips,omitempty"`
+	Name                  string   `json:"name"`
+	Enabled               bool     `json:"enabled"`
+	Protocol              string   `json:"protocol"` // vless-xhttp | vless-reality | vless-ws | vmess-ws | vmess-tcp | socks5
+	Address               string   `json:"address"`
+	Port                  int      `json:"port"`
+	UUID                  string   `json:"uuid,omitempty"`
+	TLSSNI                string   `json:"tls_sni,omitempty"`
+	Path                  string   `json:"path,omitempty"`
+	RealityPubKey         string   `json:"reality_pubkey,omitempty"`
+	RealityShortID        string   `json:"reality_shortid,omitempty"`
+	Username              string   `json:"username,omitempty"`
+	Password              string   `json:"password,omitempty"`
+	XHTTPSingleConnection bool     `json:"xhttp_single_connection,omitempty"`
+	Domains               []string `json:"domains,omitempty"`
+	IPs                   []string `json:"ips,omitempty"`
 }
 
 // ToOutboundNode converts an UpstreamExitProfile into an OutboundNode for Xray outbound rendering.
 func (u UpstreamExitProfile) ToOutboundNode() OutboundNode {
 	return OutboundNode{
-		ID:             u.Name,
-		Name:           u.Name,
-		Protocol:       u.Protocol,
-		Address:        u.Address,
-		Port:           u.Port,
-		UUID:           u.UUID,
-		TLSSNI:         u.TLSSNI,
-		Path:           u.Path,
-		RealityPubKey:  u.RealityPubKey,
-		RealityShortID: u.RealityShortID,
-		Username:       u.Username,
-		Password:       u.Password,
+		ID:                    u.Name,
+		Name:                  u.Name,
+		Protocol:              u.Protocol,
+		Address:               u.Address,
+		Port:                  u.Port,
+		UUID:                  u.UUID,
+		TLSSNI:                u.TLSSNI,
+		Path:                  u.Path,
+		RealityPubKey:         u.RealityPubKey,
+		RealityShortID:        u.RealityShortID,
+		Username:              u.Username,
+		Password:              u.Password,
+		XHTTPSingleConnection: u.XHTTPSingleConnection,
 	}
 }
 

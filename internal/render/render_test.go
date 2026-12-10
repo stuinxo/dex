@@ -1931,3 +1931,158 @@ func TestBuildExtraURIAndServicePlan(t *testing.T) {
 		t.Fatalf("unexpected BuildExtraURI output: %q", uri)
 	}
 }
+
+func TestFourTierRproxySockoptFWDURIXMUX(t *testing.T) {
+	const (
+		uTunnel = "11111111-1111-4111-8111-111111111111"
+		uFWD0   = "22222222-2222-4222-8222-222222222222"
+		uSrv    = "33333333-3333-4333-8333-333333333333"
+		uLand   = "44444444-4444-4444-8444-444444444444"
+	)
+
+	// 1. Local client with FWD0 exposed via RproxyC + single-connection XMUX node
+	cli := state.NewDefaultState(state.RoleClient)
+	cli.Cert.Domain = "fwd0.example.com"
+	cli.Client.ActiveNodeID = "srv1"
+	cli.Client.Nodes = []state.OutboundNode{{
+		ID:                    "srv1",
+		Name:                  "server",
+		Protocol:              "vless-xhttp",
+		Address:               "srv.example.com",
+		Port:                  443,
+		UUID:                  uSrv,
+		Path:                  "/srv",
+		XHTTPSingleConnection: true,
+	}}
+	cli.Client.FWD0 = state.FWD0Config{
+		Enabled:  true,
+		Protocol: "vless-xhttp",
+		Port:     9800,
+		Path:     "/fwd0",
+		UUIDs:    []string{uFWD0},
+	}
+	cli.Client.RproxyC = state.RproxyCConfig{
+		Enabled:       true,
+		TunnelAddress: "pub.example.com",
+		TunnelPort:    24443,
+		TunnelUUID:    uTunnel,
+		Mappings: []state.RproxyClientMapping{
+			{ExtPort: 20443, Proto: "tcp", IntIP: "127.0.0.1", IntPort: 9800},
+		},
+	}
+	if err := cli.Validate(); err != nil {
+		t.Fatalf("client Validate: %v", err)
+	}
+
+	// BuildFWDURI must use RproxyC external address/port while preserving FWD0 SNI
+	fwdURI := BuildFWDURI(cli, "fwd0", "")
+	if !strings.Contains(fwdURI, "@pub.example.com:20443?") || !strings.Contains(fwdURI, "sni=fwd0.example.com") {
+		t.Fatalf("expected BuildFWDURI to target pub.example.com:20443 with sni=fwd0.example.com, got %q", fwdURI)
+	}
+
+	cliRaw, needed, err := RenderXray(cli, RenderOptions{})
+	if err != nil || !needed {
+		t.Fatalf("RenderXray client: err=%v needed=%v", err, needed)
+	}
+	var cliCfg map[string]any
+	if err := json.Unmarshal(cliRaw, &cliCfg); err != nil {
+		t.Fatalf("unmarshal client xray: %v", err)
+	}
+	obs := cliCfg["outbounds"].([]any)
+	foundDefaultXMUX, foundRevKA := false, false
+	for _, raw := range obs {
+		ob := raw.(map[string]any)
+		ss, _ := ob["streamSettings"].(map[string]any)
+		switch ob["tag"] {
+		case "default":
+			xs, _ := ss["xhttpSettings"].(map[string]any)
+			xmux, _ := xs["xmux"].(map[string]any)
+			if xmux != nil && xmux["maxConnections"] == float64(1) && xmux["hMaxRequestTimes"] == "600-900" && xmux["hMaxReusableSecs"] == "1800-3000" {
+				foundDefaultXMUX = true
+			}
+		case "reverseTunnel":
+			so, _ := ss["sockopt"].(map[string]any)
+			if so != nil && so["tcpKeepAliveInterval"] == float64(15) && so["tcpKeepAliveIdle"] == float64(60) {
+				foundRevKA = true
+			}
+		}
+	}
+	if !foundDefaultXMUX || !foundRevKA {
+		t.Fatalf("missing expected client optimizations: defaultXMUX=%v reverseKeepAlive=%v", foundDefaultXMUX, foundRevKA)
+	}
+
+	// 2. Relay/Public Client RproxyS sockopt on rps-tunnel & rps-map-*
+	rel := state.NewDefaultState(state.RoleRelay)
+	rel.RproxyS = state.RproxySConfig{
+		Enabled:    true,
+		ListenPort: 24443,
+		UUIDs:      []string{uTunnel},
+		Mappings:   []state.RproxyServerMapping{{Port: 20443, Proto: "tcp"}},
+	}
+	relRaw, relNeeded, err := RenderXray(rel, RenderOptions{})
+	if err != nil || !relNeeded {
+		t.Fatalf("RenderXray relay: err=%v needed=%v", err, relNeeded)
+	}
+	var relCfg map[string]any
+	if err := json.Unmarshal(relRaw, &relCfg); err != nil {
+		t.Fatalf("unmarshal relay xray: %v", err)
+	}
+	foundTunSO, foundMapSO := false, false
+	for _, raw := range relCfg["inbounds"].([]any) {
+		inb := raw.(map[string]any)
+		ss, _ := inb["streamSettings"].(map[string]any)
+		so, _ := ss["sockopt"].(map[string]any)
+		switch inb["tag"] {
+		case "rps-tunnel":
+			if so != nil && so["tcpNoDelay"] == true && so["tcpKeepAliveInterval"] == float64(15) && so["tcpKeepAliveIdle"] == float64(60) {
+				foundTunSO = true
+			}
+		case "rps-map-20443":
+			if so != nil && so["tcpNoDelay"] == true && so["tcpFastOpen"] == true {
+				foundMapSO = true
+			}
+		}
+	}
+	if !foundTunSO || !foundMapSO {
+		t.Fatalf("missing RproxyS sockopt: rps-tunnel=%v rps-map=%v", foundTunSO, foundMapSO)
+	}
+
+	// 3. Server UpstreamExitProfile with XHTTPSingleConnection + validation rejection on non-XHTTP
+	srv := state.NewDefaultState(state.RoleServer)
+	srv.Server.Domain = "srv.example.com"
+	srv.Server.UUIDs = []string{uSrv}
+	srv.Server.UpstreamOutbounds = []state.UpstreamExitProfile{{
+		Name:                  "default",
+		Enabled:               true,
+		Protocol:              "vless-xhttp",
+		Address:               "land.example.com",
+		Port:                  443,
+		UUID:                  uLand,
+		Path:                  "/land",
+		XHTTPSingleConnection: true,
+	}}
+	if err := srv.Validate(); err != nil {
+		t.Fatalf("server Validate: %v", err)
+	}
+	srvRaw, srvNeeded, err := RenderXray(srv, RenderOptions{})
+	if err != nil || !srvNeeded {
+		t.Fatalf("RenderXray server: err=%v needed=%v", err, srvNeeded)
+	}
+	if !strings.Contains(string(srvRaw), `"maxConnections": 1`) {
+		t.Fatalf("expected server upstream-exit to include xmux.maxConnections=1")
+	}
+
+	bad := state.NewDefaultState(state.RoleClient)
+	bad.Client.Nodes = []state.OutboundNode{{
+		ID:                    "bad1",
+		Name:                  "ws",
+		Protocol:              "vless-ws",
+		Address:               "ws.example.com",
+		Port:                  443,
+		UUID:                  uSrv,
+		XHTTPSingleConnection: true,
+	}}
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "xhttp_single_connection") {
+		t.Fatalf("expected validation error for xhttp_single_connection on vless-ws, got %v", err)
+	}
+}
