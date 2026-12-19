@@ -686,6 +686,12 @@ func RenderXray(s *state.State, opts RenderOptions) (data []byte, needed bool, e
 					"port":    fwd.TargetPort,
 					"network": fwd.Proto,
 				},
+				"streamSettings": map[string]any{"sockopt": map[string]any{
+					"tcpFastOpen":          true,
+					"tcpNoDelay":           true,
+					"tcpKeepAliveInterval": 15,
+					"tcpKeepAliveIdle":     60,
+				}},
 			})
 		}
 		if s.RproxyS.Enabled {

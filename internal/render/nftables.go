@@ -138,6 +138,31 @@ func writeNFTSet(b *strings.Builder, name, nftType string, elems []string, inter
 	b.WriteString("    }\n")
 }
 
+// nonOverlappingPrefixes removes narrower ranges already covered by a broader range.
+func nonOverlappingPrefixes(cidrs []string) []string {
+	prefixes := make([]netip.Prefix, 0, len(cidrs))
+	for _, cidr := range cidrs {
+		prefix := netip.MustParsePrefix(cidr)
+		prefixes = append(prefixes, prefix)
+	}
+	sort.Slice(prefixes, func(i, j int) bool {
+		if cmp := prefixes[i].Addr().Compare(prefixes[j].Addr()); cmp != 0 {
+			return cmp < 0
+		}
+		return prefixes[i].Bits() < prefixes[j].Bits()
+	})
+	var previous netip.Prefix
+	out := make([]string, 0, len(prefixes))
+	for _, prefix := range prefixes {
+		if previous.Contains(prefix.Addr()) {
+			continue
+		}
+		out = append(out, prefix.String())
+		previous = prefix
+	}
+	return out
+}
+
 // RenderNFTables generates dual-stack nftables rulesets for dex_client, dex_relay, and dex_host_fw tables
 // without wiping unrelated system tables (`flush ruleset` is intentionally avoided).
 func RenderNFTables(s *state.State, opts RenderOptions) (data []byte, clientNeeded bool, relayNeeded bool, hostFWNeeded bool, err error) {
@@ -390,7 +415,8 @@ func RenderNFTables(s *state.State, opts RenderOptions) (data []byte, clientNeed
 	}
 
 	// Relay rules (Option 44 nft engine) — dual-stack table inet dex_relay
-	var preRules, outRules, postRules []string
+	var dnatRules, postRules []string
+	var lastSkipped error
 	var forwardsSorted []state.ForwardRule
 	for _, f := range s.Relay.Forwards {
 		if f.Engine == "nft" {
@@ -402,56 +428,87 @@ func RenderNFTables(s *state.State, opts RenderOptions) (data []byte, clientNeed
 	})
 
 	for _, fwd := range forwardsSorted {
+		host := strings.Trim(fwd.TargetHost, "[]")
+		if !state.IsValidAddress(host) || fwd.ListenPort < 1 || fwd.ListenPort > 65535 ||
+			fwd.TargetPort < 1 || fwd.TargetPort > 65535 ||
+			(fwd.Proto != "tcp" && fwd.Proto != "udp" && fwd.Proto != "tcp,udp") {
+			return nil, clientNeeded, false, false, fmt.Errorf("invalid nft forward rule %q", fwd.ID)
+		}
+		for _, cidr := range fwd.SourceCIDRs {
+			if _, parseErr := netip.ParsePrefix(cidr); parseErr != nil {
+				return nil, clientNeeded, false, false, fmt.Errorf("nft forward rule %q: invalid source CIDR %q", fwd.ID, cidr)
+			}
+		}
+		sourceV4, sourceV6 := splitIPsByFamily(fwd.SourceCIDRs)
 		var targetV4, targetV6 netip.Addr
-		if ip, perr := netip.ParseAddr(strings.Trim(fwd.TargetHost, "[]")); perr == nil {
-			if ip.Is4() {
-				targetV4 = ip
-			} else {
-				targetV6 = ip
-			}
-		} else if ips := opts.ResolvedHostIPs[fwd.TargetHost]; len(ips) > 0 {
-			for _, candidate := range ips {
-				if candidate.Is4() && !targetV4.IsValid() {
-					targetV4 = candidate
-				} else if candidate.Is6() && !targetV6.IsValid() {
-					targetV6 = candidate
-				}
-			}
-			if !s.System.EnableIPv6 && targetV4.IsValid() {
-				targetV6 = netip.Addr{}
-			}
+		targets := opts.ResolvedHostIPs[host]
+		if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
+			targets = []netip.Addr{ip}
 		}
-		if !targetV4.IsValid() && !targetV6.IsValid() {
-			return nil, clientNeeded, relayNeeded, hostFWNeeded, fmt.Errorf("cannot resolve target %q for nft forward rule %q", fwd.TargetHost, fwd.ID)
-		}
-
-		for _, proto := range strings.Split(fwd.Proto, ",") {
-			proto = strings.TrimSpace(proto)
-			if proto == "" {
+		for _, ip := range targets {
+			if ip.Zone() != "" {
 				continue
 			}
-			if targetV4.IsValid() {
-				preRules = append(preRules, fmt.Sprintf("        meta nfproto ipv4 %s dport %d dnat ip to %s:%d", proto, fwd.ListenPort, targetV4.String(), fwd.TargetPort))
-				outRules = append(outRules, fmt.Sprintf("        meta nfproto ipv4 %s dport %d dnat ip to %s:%d", proto, fwd.ListenPort, targetV4.String(), fwd.TargetPort))
-				postRules = append(postRules, fmt.Sprintf("        ip daddr %s %s dport %d masquerade", targetV4.String(), proto, fwd.TargetPort))
+			ip = ip.Unmap()
+			if ip.Is4() && !targetV4.IsValid() {
+				targetV4 = ip
+			} else if ip.Is6() && !targetV6.IsValid() {
+				targetV6 = ip
 			}
-			if targetV6.IsValid() {
-				preRules = append(preRules, fmt.Sprintf("        meta nfproto ipv6 %s dport %d dnat ip6 to [%s]:%d", proto, fwd.ListenPort, targetV6.String(), fwd.TargetPort))
-				outRules = append(outRules, fmt.Sprintf("        meta nfproto ipv6 %s dport %d dnat ip6 to [%s]:%d", proto, fwd.ListenPort, targetV6.String(), fwd.TargetPort))
-				postRules = append(postRules, fmt.Sprintf("        ip6 daddr %s %s dport %d masquerade", targetV6.String(), proto, fwd.TargetPort))
+		}
+
+		start := len(dnatRules)
+		for _, family := range []struct {
+			ip      netip.Addr
+			nfproto string
+			nftType string
+			sources []string
+		}{
+			{targetV4, "ipv4", "ip", sourceV4},
+			{targetV6, "ipv6", "ip6", sourceV6},
+		} {
+			if !family.ip.IsValid() || (len(fwd.SourceCIDRs) != 0 && len(family.sources) == 0) {
+				continue
+			}
+			if family.ip.Is6() && !s.System.EnableIPv6 && len(dnatRules) > start {
+				continue
+			}
+			source := ""
+			if len(family.sources) > 0 {
+				source = fmt.Sprintf("%s saddr { %s } ", family.nftType, strings.Join(nonOverlappingPrefixes(family.sources), ", "))
+			}
+			target := netip.AddrPortFrom(family.ip, uint16(fwd.TargetPort))
+			for _, proto := range strings.Split(fwd.Proto, ",") {
+				dnatRules = append(dnatRules, fmt.Sprintf("        meta nfproto %s fib daddr type local %s%s dport %d dnat %s to %s",
+					family.nfproto, source, proto, fwd.ListenPort, family.nftType, target))
+				postRules = append(postRules, fmt.Sprintf("        ct status dnat %s daddr %s %s dport %d masquerade",
+					family.nftType, family.ip, proto, fwd.TargetPort))
+			}
+		}
+		if len(dnatRules) == start {
+			if !targetV4.IsValid() && !targetV6.IsValid() {
+				lastSkipped = fmt.Errorf("cannot resolve target %q for nft forward rule %q", fwd.TargetHost, fwd.ID)
+			} else {
+				lastSkipped = fmt.Errorf("nft forward rule %q has no target address matching its source CIDR families", fwd.ID)
+			}
+			if opts.Warn != nil {
+				opts.Warn("skipping nft forward: " + lastSkipped.Error())
 			}
 		}
 	}
 
-	if len(preRules) > 0 {
+	if lastSkipped != nil && len(dnatRules) == 0 {
+		return nil, clientNeeded, false, false, fmt.Errorf("no nft relay rules could be generated: %w", lastSkipped)
+	}
+	if len(dnatRules) > 0 {
 		relayNeeded = true
 		b.WriteString("table inet dex_relay {}\ndelete table inet dex_relay\ntable inet dex_relay {\n")
 		b.WriteString("    chain prerouting {\n        type nat hook prerouting priority -100; policy accept;\n")
-		for _, r := range preRules {
+		for _, r := range dnatRules {
 			b.WriteString(r + "\n")
 		}
 		b.WriteString("    }\n    chain output {\n        type nat hook output priority -100; policy accept;\n")
-		for _, r := range outRules {
+		for _, r := range dnatRules {
 			b.WriteString(r + "\n")
 		}
 		b.WriteString("    }\n    chain forward {\n        type filter hook forward priority 0; policy accept;\n        tcp flags & (syn|rst) == syn tcp option maxseg size set rt mtu\n    }\n")

@@ -46,14 +46,15 @@ type DoHProbeResult struct {
 
 // Server serves the embedded Web UI and fail-closed REST/SSE API.
 type Server struct {
-	Store     *state.Store
-	Exec      reconcile.SystemExecutor
-	Hub       *daemon.TaskHub
-	DDNS      *daemon.CloudflareDDNS
-	Notifier  *daemon.Notifier
-	Metrics   *daemon.NodeMetricsTracker
-	ApplyOpts reconcile.ApplyOptions
-	StartedAt time.Time
+	Store        *state.Store
+	Exec         reconcile.SystemExecutor
+	Hub          *daemon.TaskHub
+	DDNS         *daemon.CloudflareDDNS
+	Notifier     *daemon.Notifier
+	Metrics      *daemon.NodeMetricsTracker
+	RproxyHealth *daemon.RproxyHealthMonitor
+	ApplyOpts    reconcile.ApplyOptions
+	StartedAt    time.Time
 
 	ProbeNodeFn         func(ctx context.Context, n state.OutboundNode) daemon.ProbeNodeResult
 	ProbeDoHFn          func(ctx context.Context, rawURL string) DoHProbeResult
@@ -289,15 +290,6 @@ func validateAllowedPath(rawPath string, allowedPrefixes []string, allowRoot boo
 		return "", fmt.Errorf("path %q is outside allowed directories", clean)
 	}
 	return clean, nil
-}
-
-func firstNonEmptyStr(vals ...string) string {
-	for _, v := range vals {
-		if strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
 }
 
 func readHostUptimeSec(fallback time.Time) int64 {

@@ -409,6 +409,14 @@ func (s *State) Validate() error {
 		if fwd.Engine == "haproxy" && fwd.Proto != "tcp" {
 			return fmt.Errorf("relay.forwards[%d]: haproxy engine supports tcp only", i)
 		}
+		if len(fwd.SourceCIDRs) > 0 && fwd.Engine != "nft" {
+			return fmt.Errorf("relay.forwards[%d]: source_cidrs requires the nft engine", i)
+		}
+		for j, cidr := range fwd.SourceCIDRs {
+			if _, err := netip.ParsePrefix(cidr); err != nil {
+				return fmt.Errorf("relay.forwards[%d].source_cidrs[%d]: invalid CIDR %q", i, j, cidr)
+			}
+		}
 		if !IsValidAddress(fwd.TargetHost) {
 			return fmt.Errorf("relay.forwards[%d]: invalid target_host %q", i, fwd.TargetHost)
 		}
@@ -782,6 +790,9 @@ func validateOutboundProtocol(kind, name string, n OutboundNode, checkCredContro
 		}
 	default:
 		return fmt.Errorf("%s %q: unsupported protocol %q", kind, name, n.Protocol)
+	}
+	if n.XHTTPSingleConnection && n.Protocol != "vless-xhttp" {
+		return fmt.Errorf("%s %q: xhttp_single_connection is only supported for vless-xhttp", kind, name)
 	}
 	return nil
 }

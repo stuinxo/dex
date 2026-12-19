@@ -237,10 +237,10 @@ func TestRenderRelayPureNFTZeroXray(t *testing.T) {
 	}
 	hf, _ := findFile(bundle, "haproxy.cfg")
 	hfStr := string(hf.Content)
-	if !strings.Contains(hfStr, "server srv1 ha.example.com:443 check resolvers dex_dns init-addr libc,none") {
+	if !strings.Contains(hfStr, "server srv1 ha.example.com:443 check inter 5s fall 3 rise 2 on-marked-down shutdown-sessions resolvers dex_dns init-addr libc,none") {
 		t.Fatalf("unexpected domain haproxy.cfg:\n%s", hfStr)
 	}
-	if !strings.Contains(hfStr, "server srv1 198.51.100.99:8443 check\n") {
+	if !strings.Contains(hfStr, "server srv1 198.51.100.99:8443 check inter 5s fall 3 rise 2 on-marked-down shutdown-sessions\n") {
 		t.Fatalf("expected literal IP haproxy rule without resolvers:\n%s", hfStr)
 	}
 }
@@ -1584,7 +1584,7 @@ func TestIPv6InboundAndDualStackRendering(t *testing.T) {
 	}
 	assertListenMap(t, cliXray, map[string]string{"tproxy-in": "127.0.0.1", "tproxy-in-v6": "::1", "forward0": "::", "forward1": "::"}, false)
 
-	// 4. RoleRelay HAProxy v4v6 bind & IPv6 resolvers + nftables dual-stack domain DNAT
+	// 4. RoleRelay HAProxy v4v6 bind & system resolvers + nftables dual-stack domain DNAT
 	rel := state.NewDefaultState(state.RoleRelay)
 	rel.Relay.Forwards = []state.ForwardRule{
 		{ID: "h1", ListenPort: 10001, TargetHost: "dual.example.com", TargetPort: 443, Proto: "tcp", Engine: "haproxy"},
@@ -1608,7 +1608,7 @@ func TestIPv6InboundAndDualStackRendering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderHAProxy v6: %v", err)
 	}
-	for _, want := range []string{"[2606:4700:4700::1111]:53", "[2001:4860:4860::8888]:53", "bind :::10001 v4v6"} {
+	for _, want := range []string{"parse-resolv-conf", "bind :::10001 v4v6"} {
 		if !strings.Contains(string(hapV6), want) {
 			t.Errorf("v6 HAProxy missing %q:\n%s", want, string(hapV6))
 		}
@@ -1619,10 +1619,10 @@ func TestIPv6InboundAndDualStackRendering(t *testing.T) {
 		t.Fatalf("RenderNFTables dual-stack relay: err=%v rNeed=%v", err, rNeed)
 	}
 	for _, want := range []string{
-		"meta nfproto ipv4 tcp dport 10002 dnat ip to 198.51.100.7:8443",
-		"meta nfproto ipv6 tcp dport 10002 dnat ip6 to [2001:db8::7]:8443",
-		"ip daddr 198.51.100.7 udp dport 8443 masquerade",
-		"ip6 daddr 2001:db8::7 udp dport 8443 masquerade",
+		"meta nfproto ipv4 fib daddr type local tcp dport 10002 dnat ip to 198.51.100.7:8443",
+		"meta nfproto ipv6 fib daddr type local tcp dport 10002 dnat ip6 to [2001:db8::7]:8443",
+		"ct status dnat ip daddr 198.51.100.7 udp dport 8443 masquerade",
+		"ct status dnat ip6 daddr 2001:db8::7 udp dport 8443 masquerade",
 		"tcp flags & (syn|rst) == syn tcp option maxseg size set rt mtu",
 	} {
 		if !strings.Contains(string(nftDual), want) {

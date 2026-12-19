@@ -1142,7 +1142,7 @@ func TestRollbackRestoresStoppedActiveServices(t *testing.T) {
 }
 
 func TestUpdateAndReconcileRollsBackRenderFailureAndEmptyInit(t *testing.T) {
-	// 1. Existing valid state.json: RenderAll fails due to unresolvable NFT target domain -> rolled back cleanly
+	// 1. Existing valid state.json: RenderAll fails when all NFT targets are unresolvable -> rolled back cleanly
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "etc", "dex")
 	store := state.NewStore(stateDir)
@@ -1169,6 +1169,7 @@ func TestUpdateAndReconcileRollsBackRenderFailureAndEmptyInit(t *testing.T) {
 		},
 	}
 	_, _, err := UpdateAndReconcile(context.Background(), store, state.RoleRelay, exec, opts, func(s *state.State) error {
+		s.Relay.Forwards[0].TargetHost = "previous.invalid"
 		s.Relay.Forwards = append(s.Relay.Forwards, state.ForwardRule{
 			ID:         "f2",
 			ListenPort: 10002,
@@ -1179,14 +1180,14 @@ func TestUpdateAndReconcileRollsBackRenderFailureAndEmptyInit(t *testing.T) {
 		})
 		return nil
 	})
-	if err == nil {
-		t.Fatalf("expected RenderAll failure for unresolvable NFT target")
+	if err == nil || !strings.Contains(err.Error(), "no nft relay rules") {
+		t.Fatalf("expected RenderAll failure when all NFT targets are unresolvable: %v", err)
 	}
 	loaded, err := store.Load()
 	if err != nil {
 		t.Fatalf("store.Load after rollback: %v", err)
 	}
-	if len(loaded.Relay.Forwards) != 1 || loaded.Relay.Forwards[0].ID != "f1" {
+	if len(loaded.Relay.Forwards) != 1 || loaded.Relay.Forwards[0].ID != "f1" || loaded.Relay.Forwards[0].TargetHost != "198.51.100.1" {
 		t.Fatalf("expected rejected forward rule rolled back, got %+v", loaded.Relay.Forwards)
 	}
 	if _, err := os.Stat(store.TxnPath()); !os.IsNotExist(err) {
@@ -1436,4 +1437,27 @@ func TestRenderCertificateOverrides(t *testing.T) {
 			t.Fatalf("overrides %#v resolved to %q/%q, want %q/%q", tc, got.CertFile, got.KeyFile, wantCert, wantKey)
 		}
 	}
+}
+
+func TestReconcileKeepsResolvedNFTRelayRulesDuringDNSFailure(t *testing.T) {
+	root := t.TempDir()
+	store := state.NewStore(filepath.Join(root, "etc", "dex"))
+	st := state.NewDefaultState(state.RoleRelay)
+	st.Relay.Forwards = []state.ForwardRule{
+		{ID: "offline", Engine: "nft", ListenPort: 20000, TargetHost: "offline.example", TargetPort: 443, Proto: "tcp"},
+		{ID: "literal", Engine: "nft", ListenPort: 20001, TargetHost: "198.51.100.10", TargetPort: 443, Proto: "tcp"},
+	}
+	if err := store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Reconcile(context.Background(), store, &failingResolveExec{}, ApplyOptions{RootPrefix: root, DryRun: true})
+	if err != nil || !res.Bundle.NFTRelayNeeded {
+		t.Fatalf("reconcile should keep usable relay rules: %v", err)
+	}
+	for _, warning := range res.Warnings {
+		if strings.Contains(warning, "skipping nft forward") && strings.Contains(warning, "offline") {
+			return
+		}
+	}
+	t.Fatalf("missing degraded relay warning: %v", res.Warnings)
 }

@@ -12,13 +12,14 @@ import (
 
 // Runner executes background loops (failover/failback, Cloudflare DDNS, alerting) alongside the Web UI.
 type Runner struct {
-	Store    *state.Store
-	Exec     reconcile.SystemExecutor
-	Hub      *TaskHub
-	Failover *FailoverController
-	DDNS     *CloudflareDDNS
-	Notifier *Notifier
-	Metrics  *NodeMetricsTracker
+	Store        *state.Store
+	Exec         reconcile.SystemExecutor
+	Hub          *TaskHub
+	Failover     *FailoverController
+	DDNS         *CloudflareDDNS
+	Notifier     *Notifier
+	Metrics      *NodeMetricsTracker
+	RproxyHealth *RproxyHealthMonitor
 
 	ddnsFailAlerted bool
 }
@@ -39,6 +40,10 @@ func NewRunner(store *state.Store, exec reconcile.SystemExecutor, hub *TaskHub) 
 		Notifier: NewNotifier(hub),
 		Metrics:  NewNodeMetricsTracker(60),
 	}
+	r.RproxyHealth = newRproxyHealthMonitor(func(check RproxyHealthCheck) {
+		hub.Log("WARN", "rproxy-health", fmt.Sprintf("%s %s (external port %d): %d consecutive failures: %s",
+			check.Protocol, check.Address, check.ExtPort, check.ConsecutiveFailures, check.LastError))
+	})
 	r.Failover = NewFailoverController(hub, func(ctx context.Context, targetID string) error {
 		_, _, err := reconcile.UpdateAndReconcile(ctx, store, state.RoleClient, exec, reconcile.ApplyOptions{}, func(cur *state.State) error {
 			cur.Client.ActiveNodeID = targetID
@@ -57,8 +62,16 @@ func NewRunner(store *state.Store, exec reconcile.SystemExecutor, hub *TaskHub) 
 	return r
 }
 
-// RunLoops blocks until ctx is cancelled, ticking failover (30s) and DDNS (60s).
+// RunLoops blocks until ctx is cancelled, running failover, DDNS and Rproxy health checks.
 func (r *Runner) RunLoops(ctx context.Context) {
+	if r.RproxyHealth != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.RproxyHealth.run(ctx, r.Store)
+		}()
+		defer func() { <-done }()
+	}
 	failoverTicker := time.NewTicker(30 * time.Second)
 	ddnsTicker := time.NewTicker(60 * time.Second)
 	defer failoverTicker.Stop()

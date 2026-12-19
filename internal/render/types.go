@@ -30,6 +30,7 @@ type RenderOptions struct {
 	IsContainer        bool
 	MemMB              int
 	ResolvedHostIPs    map[string][]netip.Addr
+	Warn               func(string)
 	PhysicalNICs       []string
 	ChnRoutePath       string
 	DomainsChnPath     string
@@ -466,22 +467,29 @@ func BuildClientInitCommand(s *state.State, fallbackHost string) string {
 
 // BuildFWDURI returns a client share URI for FWD0 ("fwd0") or FWD1 ("fwd1").
 func BuildFWDURI(s *state.State, fwdKind, uuid string) string {
-	if s == nil {
+	if s == nil || s.Role != state.RoleClient {
 		return ""
 	}
+	kind := strings.ToLower(strings.TrimSpace(fwdKind))
 	var (
 		port  int
 		path  string
 		proto string
 		uuids []string
 	)
-	switch strings.ToLower(strings.TrimSpace(fwdKind)) {
+	switch kind {
 	case "fwd0":
+		if !s.Client.FWD0.Enabled {
+			return ""
+		}
 		port = s.Client.FWD0.Port
 		path = s.Client.FWD0.Path
 		proto = s.Client.FWD0.EffectiveProtocol()
 		uuids = s.Client.FWD0.UUIDs
 	case "fwd1":
+		if !s.Client.FWD1.Enabled {
+			return ""
+		}
 		port = s.Client.FWD1.Port
 		path = s.Client.FWD1.Path
 		proto = s.Client.FWD1.EffectiveProtocol()
@@ -492,7 +500,7 @@ func BuildFWDURI(s *state.State, fwdKind, uuid string) string {
 	if uuid == "" && len(uuids) > 0 {
 		uuid = uuids[0]
 	}
-	if uuid == "" || port <= 0 {
+	if uuid == "" || port < 1 || port > 65535 {
 		return ""
 	}
 	host := ""
@@ -515,32 +523,34 @@ func BuildFWDURI(s *state.State, fwdKind, uuid string) string {
 	}
 	connectHost := host
 	connectPort := port
-	if strings.EqualFold(strings.TrimSpace(fwdKind), "fwd0") &&
-		s.Client.RproxyC.Enabled &&
-		strings.TrimSpace(s.Client.RproxyC.TunnelAddress) != "" {
+	if kind == "fwd0" && s.Client.RproxyC.Enabled && strings.TrimSpace(s.Client.RproxyC.TunnelAddress) != "" {
+		lan, _ := netip.ParsePrefix(strings.TrimSpace(s.System.LANAddrCIDR))
+		usedTCPPorts := make(map[int]bool)
 		for _, m := range s.Client.RproxyC.Mappings {
-			if m.IntPort != port || m.ExtPort <= 0 {
+			if (m.Proto != "tcp" && m.Proto != "tcp,udp") || usedTCPPorts[m.ExtPort] {
 				continue
 			}
-			if !strings.Contains(strings.ToLower(m.Proto), "tcp") {
+			// Xray uses the first matching bridge route for each external TCP port.
+			usedTCPPorts[m.ExtPort] = true
+			if m.IntPort != port || m.ExtPort < 1 || m.ExtPort > 65535 {
 				continue
 			}
-			intIP := strings.Trim(strings.TrimSpace(m.IntIP), "[]")
-			isLocal := strings.EqualFold(intIP, "localhost")
-			if !isLocal {
-				if ip, err := netip.ParseAddr(intIP); err == nil && ip.IsLoopback() {
-					isLocal = true
-				}
+			target := strings.Trim(strings.TrimSpace(m.IntIP), "[]")
+			ip, _ := netip.ParseAddr(target)
+			ip = ip.Unmap()
+			if ip.Is6() && !s.System.EnableIPv6 {
+				continue
 			}
-			if isLocal {
-				connectHost = strings.TrimSpace(s.Client.RproxyC.TunnelAddress)
+			if strings.EqualFold(target, "localhost") ||
+				(ip.IsValid() && (ip.IsLoopback() || ip == lan.Addr().Unmap())) {
+				connectHost = strings.Trim(strings.TrimSpace(s.Client.RproxyC.TunnelAddress), "[]")
 				connectPort = m.ExtPort
 				break
 			}
 		}
 	}
 	return BuildNodeURI(state.OutboundNode{
-		Name:     fmt.Sprintf("%s-%s:%d", strings.ToLower(strings.TrimSpace(fwdKind)), connectHost, connectPort),
+		Name:     fmt.Sprintf("%s-%s:%d", kind, connectHost, connectPort),
 		Protocol: proto,
 		Address:  connectHost,
 		Port:     connectPort,

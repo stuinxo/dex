@@ -98,8 +98,7 @@ func (s *Server) handleCertIssue(w http.ResponseWriter, r *http.Request, _ *sess
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	st, err := s.Store.Load()
-	if err != nil {
+	if _, err := s.Store.Load(); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -130,7 +129,6 @@ func (s *Server) handleCertIssue(w http.ResponseWriter, r *http.Request, _ *sess
 		writeCertWorkflowError(w, err)
 		return
 	}
-	_ = st
 	s.Hub.Log("INFO", "cert", fmt.Sprintf("issued %s ACME cert for %s", mode, dom))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cert": rep})
 	s.scheduleDaemonRestart("TLS certificate issued")

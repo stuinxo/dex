@@ -1344,3 +1344,76 @@ func TestApplyResponsesOmitBundleSecretsAndDrainSmallCloseBody(t *testing.T) {
 	applyRaw := postClose("/api/v1/apply", `{}`)
 	assertNoSecretsOrBundle("apply", applyRaw)
 }
+
+func TestStatusShowsRproxyHealthWithoutCredentials(t *testing.T) {
+	srv, store, _ := setupTestWeb(t, false)
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Client.RproxyC = state.RproxyCConfig{
+		Enabled: true, TunnelAddress: "tunnel.example", TunnelPort: 24443,
+		TunnelUUID:           "23232323-2323-4323-8323-232323232323",
+		PinnedPeerCertSha256: "invalid-test-pin",
+		Mappings:             []state.RproxyClientMapping{{ExtPort: 10001, Proto: "udp", IntIP: "127.0.0.1", IntPort: 5353}},
+	}
+	if err := store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := daemon.NewRunner(store, srv.Exec, srv.Hub)
+	srv.RproxyHealth = runner.RproxyHealth
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runner.RunLoops(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	target := "/api/v1/status"
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status without session: %d", rec.Code)
+	}
+
+	login := httptest.NewRecorder()
+	srv.ServeHTTP(login, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"password":"myPass123"}`)))
+	if login.Code != http.StatusOK {
+		t.Fatalf("login status: %d", login.Code)
+	}
+	for srv.RproxyHealth.Snapshot(st.Client.RproxyC) == nil {
+		select {
+		case <-ctx.Done():
+			t.Fatal("daemon did not publish a health snapshot")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	for _, cookie := range login.Result().Cookies() {
+		req.AddCookie(cookie)
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	var status struct {
+		RproxyHealth *daemon.RproxyHealthSnapshot `json:"rproxy_health"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("status response: code=%d err=%v", rec.Code, err)
+	}
+	health := status.RproxyHealth
+	if health == nil || health.Tunnel.Online || health.Tunnel.Protocol != "tls" ||
+		health.Tunnel.ConsecutiveFailures != 1 || len(health.Mappings) != 1 || !health.Mappings[0].Skipped {
+		t.Fatalf("unexpected health status: %+v", health)
+	}
+	for _, secret := range []string{st.Client.RproxyC.TunnelUUID, st.Client.RproxyC.PinnedPeerCertSha256} {
+		if strings.Contains(rec.Body.String(), secret) {
+			t.Fatal("health status leaked a credential")
+		}
+	}
+}

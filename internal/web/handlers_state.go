@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/stuinxo/dex/internal/cert"
+	"github.com/stuinxo/dex/internal/daemon"
 	"github.com/stuinxo/dex/internal/migrate"
 	"github.com/stuinxo/dex/internal/reconcile"
 	"github.com/stuinxo/dex/internal/render"
@@ -46,7 +47,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, _ *session
 		"dex-daemon": checkSvc("dex-daemon"),
 	}
 	var proxyPaused bool
+	var rproxyHealth *daemon.RproxyHealthSnapshot
 	if st.Role == state.RoleClient {
+		rproxyHealth = s.RproxyHealth.Snapshot(st.Client.RproxyC)
 		svcs["dex-xray"] = checkSvc("dex-xray")
 		svcs["dex-mosdns"] = checkSvc("dex-mosdns")
 		svcs["dex-nft"] = checkSvc("dex-nft")
@@ -134,6 +137,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, _ *session
 		"is_container":         s.Exec.DetectIsContainer(),
 		"uptime_sec":           readHostUptimeSec(s.StartedAt),
 		"proxy_paused":         proxyPaused,
+		"rproxy_health":        rproxyHealth,
 		"services":             svcs,
 		"active_node_id":       st.Client.ActiveNodeID,
 		"node_uris":            nodeURIs,

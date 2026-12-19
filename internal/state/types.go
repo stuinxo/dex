@@ -340,14 +340,15 @@ type RelayConfig struct {
 }
 
 type ForwardRule struct {
-	ID         string `json:"id"`
-	Name       string `json:"name,omitempty"`
-	ListenPort int    `json:"listen_port"`
-	PublicPort int    `json:"public_port,omitempty"`
-	TargetHost string `json:"target_host"`
-	TargetPort int    `json:"target_port"`
-	Proto      string `json:"proto"`  // tcp | udp | tcp,udp
-	Engine     string `json:"engine"` // nft | haproxy | xray
+	ID          string   `json:"id"`
+	Name        string   `json:"name,omitempty"`
+	ListenPort  int      `json:"listen_port"`
+	PublicPort  int      `json:"public_port,omitempty"`
+	TargetHost  string   `json:"target_host"`
+	TargetPort  int      `json:"target_port"`
+	Proto       string   `json:"proto"`                  // tcp | udp | tcp,udp
+	Engine      string   `json:"engine"`                 // nft | haproxy | xray
+	SourceCIDRs []string `json:"source_cidrs,omitempty"` // nft only
 }
 
 type RproxySConfig struct {

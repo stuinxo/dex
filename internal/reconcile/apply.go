@@ -107,6 +107,13 @@ func reconcileUnlocked(ctx context.Context, store *state.Store, exec SystemExecu
 	}
 
 	ropts, warnings := populateRenderOptions(ctx, st, store, exec, opts)
+	warn := ropts.Warn
+	ropts.Warn = func(message string) {
+		warnings = append(warnings, message)
+		if warn != nil {
+			warn(message)
+		}
+	}
 	bundle, err := render.RenderAll(st, ropts)
 	if err != nil {
 		return nil, err

@@ -1411,7 +1411,6 @@
 
   function collectRoutingFromUI() {
     var c = currentState.client;
-    c.routing.divert.enabled = !!(c.routing.divert && c.routing.divert.enabled);
     c.routing.divert.node_id = $("divert-node").value;
     c.routing.divert.chn_proxy_lan_ips = splitList($("divert-chn-lan").value);
     c.routing.divert.global_proxy_lan_ips = splitList($("divert-global-lan").value);
@@ -1425,7 +1424,6 @@
     c.routing.apple_node_id = $("apple-node").value;
     c.routing.steam_proxy = $("steam-proxy").checked;
 
-    c.routing.custom.enabled = !!(c.routing.custom && c.routing.custom.enabled);
     c.routing.custom.node_id = $("custom-node").value;
     c.routing.custom.domains = splitList($("custom-domains").value);
     c.routing.custom.ips = splitList($("custom-ips").value);
@@ -1451,7 +1449,6 @@
     d.block_external_53 = $("dns-block53").checked;
     currentState.system.enable_ipv6 = $("dns-ipv6").checked;
     currentState.system.auto_update_rules = $("dns-auto-rules").checked;
-    d.enable_doh_server = !!d.enable_doh_server;
     var dohPath = $("dns-doh-server-path").value.trim();
     if (dohPath && dohPath.charAt(0) !== "/") { dohPath = "/" + dohPath; }
     if (d.enable_doh_server && !dohPath) { dohPath = randomClientDoHPath(); }
@@ -1487,7 +1484,6 @@
       path: $("fwd1-path").value.trim(),
       uuids: splitList($("fwd1-uuids").value)
     };
-    c.rproxyc.enabled = !!(c.rproxyc && c.rproxyc.enabled);
     c.rproxyc.tunnel_address = $("rc-domain").value.trim();
     c.rproxyc.tunnel_port = Number($("rc-port").value || 20000);
     c.rproxyc.tunnel_uuid = $("rc-uuid").value.trim();
@@ -1497,7 +1493,6 @@
     c.rproxyc.out_direct = $("rc-out-direct").checked;
 
     var crs = currentState.rproxys = currentState.rproxys || {};
-    crs.enabled = !!crs.enabled;
     crs.domain = $("c-rs-domain").value.trim();
     crs.listen_port = Number($("c-rs-port").value || 20000);
     crs.security = $("c-rs-security").value;
@@ -1507,7 +1502,6 @@
 
   function collectWGFromUI() {
     var wg = currentState.client.wireguard;
-    wg.enabled = !!wg.enabled;
     wg.endpoint_host = $("wg-endpoint").value.trim();
     wg.listen_port = Number($("wg-port").value || 51820);
     wg.subnet_cidr = $("wg-subnet").value.trim();
@@ -1515,7 +1509,6 @@
 
   function collectDDNSFromUI() {
     var ddns = currentState.client.ddns;
-    ddns.enabled = !!ddns.enabled;
     ddns.domain = $("ddns-domain").value.trim();
     ddns.cf_email = $("ddns-email").value.trim();
     if ($("ddns-token").value.trim()) {

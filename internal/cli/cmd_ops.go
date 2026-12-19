@@ -279,6 +279,7 @@ func cmdDaemon(store *state.Store, exec reconcile.SystemExecutor, args []string,
 	webSrv := web.NewServer(store, exec, hub, runner.DDNS, reconcile.ApplyOptions{})
 	webSrv.Notifier = runner.Notifier
 	webSrv.Metrics = runner.Metrics
+	webSrv.RproxyHealth = runner.RproxyHealth
 	webSrv.CertReloadCmd = buildCertReloadCmd(store.Dir)
 	webSrv.UpdateRulesFn = func(ctx context.Context, includeAds bool, w io.Writer) error {
 		return update.UpdateRules(ctx, store, exec, update.OpsConfig{}, includeAds, false, w)
