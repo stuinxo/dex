@@ -1,6 +1,6 @@
 # Architecture Governance Progress (`dex`)
 
-Status: **Converged & Merged** on `main` (`v0.0.9`, evolved from `3529762` / `v0.0.8`).
+Status: **Converged & Merged** on `main` (`v0.0.10`, evolved from `3529762` / `v0.0.8`).
 
 ## Wave Log
 
