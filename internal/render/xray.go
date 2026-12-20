@@ -1002,12 +1002,23 @@ func RenderXray(s *state.State, opts RenderOptions) (data []byte, needed bool, e
 			}
 			tag := "nodeSM" + svc
 			outbounds = append(outbounds, buildClientOutbound(tag, *node, clientMark))
-			rules = append(rules, map[string]any{
-				"type":        "field",
-				"domain":      state.NodeSMDomainMap[svc],
-				"network":     "tcp,udp",
-				"outboundTag": tag,
-			})
+			if domains := state.NodeSMDomainMap[svc]; len(domains) > 0 {
+				rules = append(rules, map[string]any{
+					"type":        "field",
+					"domain":      domains,
+					"network":     "tcp,udp",
+					"outboundTag": tag,
+				})
+			}
+			if ips := state.NodeSMIPMap[svc]; len(ips) > 0 {
+				domainStrategy = "IPIfNonMatch"
+				rules = append(rules, map[string]any{
+					"type":        "field",
+					"ip":          ips,
+					"network":     "tcp,udp",
+					"outboundTag": tag,
+				})
+			}
 		}
 
 		// Apple proxy override (when user picked a custom NodeSM node) stays with NodeSM before domain black/white lists;

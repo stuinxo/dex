@@ -2086,3 +2086,86 @@ func TestFourTierRproxySockoptFWDURIXMUX(t *testing.T) {
 		t.Fatalf("expected validation error for xhttp_single_connection on vless-ws, got %v", err)
 	}
 }
+
+func TestRenderNodeSMTelegramDomainAndIPRules(t *testing.T) {
+	s := state.NewDefaultState(state.RoleClient)
+	s.Client.Nodes = []state.OutboundNode{
+		{
+			ID:       "n1",
+			Name:     "Default",
+			Protocol: "vless-ws",
+			Address:  "us.example.com",
+			Port:     443,
+			UUID:     "11111111-1111-4111-8111-111111111111",
+		},
+		{
+			ID:             "n2",
+			Name:           "SG-Reality",
+			Protocol:       "vless-reality",
+			Address:        "198.51.100.20",
+			Port:           443,
+			UUID:           "22222222-2222-4222-8222-222222222222",
+			TLSSNI:         "www.apple.com",
+			RealityPubKey:  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			RealityShortID: "abcd1234",
+		},
+	}
+	s.Client.ActiveNodeID = "n1"
+	s.Client.Routing.ServiceMap["openai"] = "n2"
+
+	// Domain-only NodeSM keeps domainStrategy=AsIs.
+	rawDomOnly, needed, err := RenderXray(s, RenderOptions{})
+	if err != nil || !needed {
+		t.Fatalf("RenderXray domain-only NodeSM: err=%v needed=%v", err, needed)
+	}
+	var cfgDomOnly map[string]any
+	if err := json.Unmarshal(rawDomOnly, &cfgDomOnly); err != nil {
+		t.Fatalf("unmarshal domain-only xray: %v", err)
+	}
+	if got := cfgDomOnly["routing"].(map[string]any)["domainStrategy"]; got != "AsIs" {
+		t.Fatalf("expected domainStrategy=AsIs for domain-only NodeSM, got %v", got)
+	}
+
+	// Enabling telegram NodeSM adds separate geosite:telegram and geoip:telegram rules (OR semantics) and enables IPIfNonMatch.
+	s.Client.Routing.ServiceMap["telegram"] = "n2"
+	rawTG, needed, err := RenderXray(s, RenderOptions{})
+	if err != nil || !needed {
+		t.Fatalf("RenderXray telegram NodeSM: err=%v needed=%v", err, needed)
+	}
+	var cfgTG map[string]any
+	if err := json.Unmarshal(rawTG, &cfgTG); err != nil {
+		t.Fatalf("unmarshal telegram xray: %v", err)
+	}
+	routing := cfgTG["routing"].(map[string]any)
+	if got := routing["domainStrategy"]; got != "IPIfNonMatch" {
+		t.Fatalf("expected domainStrategy=IPIfNonMatch when telegram NodeSM enabled, got %v", got)
+	}
+
+	var sawTGDomain, sawTGIP bool
+	for _, rawRule := range routing["rules"].([]any) {
+		r := rawRule.(map[string]any)
+		if r["outboundTag"] != "nodeSMtelegram" {
+			continue
+		}
+		_, hasDom := r["domain"]
+		_, hasIP := r["ip"]
+		if hasDom && hasIP {
+			t.Fatalf("nodeSMtelegram rule must not combine domain and ip in one field rule (Xray evaluates AND): %+v", r)
+		}
+		if hasDom {
+			doms := r["domain"].([]any)
+			if len(doms) == 1 && doms[0] == "geosite:telegram" {
+				sawTGDomain = true
+			}
+		}
+		if hasIP {
+			ips := r["ip"].([]any)
+			if len(ips) == 1 && ips[0] == "geoip:telegram" {
+				sawTGIP = true
+			}
+		}
+	}
+	if !sawTGDomain || !sawTGIP {
+		t.Fatalf("expected both geosite:telegram and geoip:telegram rules for nodeSMtelegram, got domain=%v ip=%v", sawTGDomain, sawTGIP)
+	}
+}

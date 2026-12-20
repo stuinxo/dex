@@ -77,6 +77,11 @@ var NodeSMDomainMap = map[string][]string{
 	"wikipedia": {"geosite:wikimedia"},
 }
 
+// NodeSMIPMap maps predefined services that connect via direct IP (e.g. Telegram MTProto) to Xray IP rules.
+var NodeSMIPMap = map[string][]string{
+	"telegram": {"geoip:telegram"},
+}
+
 // AppleDirectDomains matches the v2 ui-NodeSM Apple ruleset.
 var AppleDirectDomains = []string{
 	"geosite:apple",
