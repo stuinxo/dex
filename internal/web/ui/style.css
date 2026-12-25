@@ -720,6 +720,7 @@ html, body {
 .brand-reddit { background-color: #ff4500; border-color: #ff4500; color: #fff; }
 .brand-github { background-color: #24292e; border-color: #24292e; color: #fff; }
 .brand-wikipedia { background-color: #6c757d; border-color: #6c757d; color: #fff; }
+.brand-google { background-color: #1a73e8; border-color: #1a73e8; color: #fff; }
 
 /* Dark monospace log console */
 .log-box {

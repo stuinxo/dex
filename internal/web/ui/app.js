@@ -28,7 +28,8 @@
     discord: { label: "Discord", cls: "brand-discord" },
     reddit: { label: "Reddit", cls: "brand-reddit" },
     github: { label: "GitHub", cls: "brand-github" },
-    wikipedia: { label: "Wikipedia", cls: "brand-wikipedia" }
+    wikipedia: { label: "Wikipedia", cls: "brand-wikipedia" },
+    google: { label: "Google", cls: "brand-google" }
   };
 
   function $(id) { return document.getElementById(id); }

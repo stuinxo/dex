@@ -2169,3 +2169,48 @@ func TestRenderNodeSMTelegramDomainAndIPRules(t *testing.T) {
 		t.Fatalf("expected both geosite:telegram and geoip:telegram rules for nodeSMtelegram, got domain=%v ip=%v", sawTGDomain, sawTGIP)
 	}
 }
+
+func TestRenderNodeSMGoogleOrdering(t *testing.T) {
+	s := state.NewDefaultState(state.RoleClient)
+	s.Client.Nodes = []state.OutboundNode{
+		{ID: "n1", Name: "Default", Protocol: "vless-ws", Address: "n1.example.com", Port: 443, UUID: "11111111-1111-4111-8111-111111111111"},
+		{ID: "n2", Name: "Media", Protocol: "vless-ws", Address: "n2.example.com", Port: 443, UUID: "22222222-2222-4222-8222-222222222222"},
+		{ID: "n3", Name: "Google", Protocol: "vless-ws", Address: "n3.example.com", Port: 443, UUID: "33333333-3333-4333-8333-333333333333"},
+	}
+	s.Client.ActiveNodeID = "n1"
+	s.Client.Routing.ServiceMap["gemini"] = "n2"
+	s.Client.Routing.ServiceMap["youtube"] = "n2"
+	s.Client.Routing.ServiceMap["google"] = "n3"
+
+	raw, needed, err := RenderXray(s, RenderOptions{})
+	if err != nil || !needed {
+		t.Fatalf("RenderXray: err=%v needed=%v", err, needed)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("unmarshal xray: %v", err)
+	}
+	geminiIdx, ytIdx, googleIdx := -1, -1, -1
+	var googleDoms []any
+	for i, rawRule := range cfg["routing"].(map[string]any)["rules"].([]any) {
+		r := rawRule.(map[string]any)
+		switch r["outboundTag"] {
+		case "nodeSMgemini":
+			geminiIdx = i
+		case "nodeSMyoutube":
+			ytIdx = i
+		case "nodeSMgoogle":
+			googleIdx = i
+			googleDoms, _ = r["domain"].([]any)
+		}
+	}
+	if geminiIdx < 0 || ytIdx < 0 || googleIdx < 0 {
+		t.Fatalf("missing expected rules: gemini=%d youtube=%d google=%d", geminiIdx, ytIdx, googleIdx)
+	}
+	if !(geminiIdx < googleIdx && ytIdx < googleIdx) {
+		t.Fatalf("expected gemini (%d) and youtube (%d) before google (%d)", geminiIdx, ytIdx, googleIdx)
+	}
+	if len(googleDoms) != 2 || googleDoms[0] != "geosite:google" || googleDoms[1] != "geosite:google-gemini" {
+		t.Fatalf("unexpected nodeSMgoogle domains: %+v", googleDoms)
+	}
+}

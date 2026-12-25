@@ -55,6 +55,7 @@ var NodeSMServices = []string{
 	"reddit",
 	"github",
 	"wikipedia",
+	"google",
 }
 
 // NodeSMDomainMap maps each predefined service name to its exact Xray routing domain rules.
@@ -62,7 +63,7 @@ var NodeSMDomainMap = map[string][]string{
 	"openai":    {"geosite:openai"},
 	"claude":    {"geosite:anthropic"},
 	"gemini":    {"geosite:google-gemini"},
-	"grok":      {"geosite:xai"},
+	"grok":      {"geosite:xai", "domain:spacexsi.com"},
 	"meta":      {"geosite:meta", "domain:muse.ai", "domain:meta.ai", "domain:metaaiusercontent.com", "domain:metaaivm.com", "domain:llama.com"},
 	"youtube":   {"geosite:youtube"},
 	"netflix":   {"geosite:netflix"},
@@ -75,6 +76,7 @@ var NodeSMDomainMap = map[string][]string{
 	"reddit":    {"geosite:reddit"},
 	"github":    {"geosite:github"},
 	"wikipedia": {"geosite:wikimedia"},
+	"google":    {"geosite:google", "geosite:google-gemini"},
 }
 
 // NodeSMIPMap maps predefined services that connect via direct IP (e.g. Telegram MTProto) to Xray IP rules.
